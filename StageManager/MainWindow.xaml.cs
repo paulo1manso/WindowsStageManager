@@ -1449,13 +1449,35 @@ namespace StageManager
 			}
 		}
 
+		private int _overlapCheckRunning;
+
 		private void OverlapCheck(object? _)
 		{
 			// Don't hide the sidebar while dragging a window toward it
 			if (_dragDropManager?.IsDragging == true) return;
 
-			var currentWindows = SceneManager.GetCurrentWindows().ToArray(); // in case the enumeration changes
-			UpdateModeByWindows(currentWindows);
+			// System.Threading.Timer fires on the thread pool and does not wait for the previous
+			// tick. UpdateModeByWindows blocks on the UI thread, so while the UI is busy (scene
+			// transitions) ticks would otherwise pile up and each occupy a pool thread.
+			if (Interlocked.Exchange(ref _overlapCheckRunning, 1) == 1) return;
+
+			try
+			{
+				// The scene and window collections are mutated on the UI thread by WinEvent
+				// callbacks, while this runs on a pool thread. Enumerating them mid-mutation
+				// throws, and an exception escaping a Timer callback takes the whole process
+				// down. Skipping one tick is harmless: the next one is 500 ms away.
+				var currentWindows = SceneManager.GetCurrentWindows().ToArray();
+				UpdateModeByWindows(currentWindows);
+			}
+			catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TaskCanceledException)
+			{
+				Log.Info("MODE", $"Overlap check skipped: {ex.GetType().Name}");
+			}
+			finally
+			{
+				Interlocked.Exchange(ref _overlapCheckRunning, 0);
+			}
 		}
 
 		private void UpdateModeByWindows(IEnumerable<IWindow> windows)
@@ -1476,10 +1498,17 @@ namespace StageManager
 
 			if (setMode)
 			{
-				Dispatcher.Invoke(() =>
+				var target = anyOverlappingWindows ? WindowMode.OffScreen : WindowMode.OnScreen;
+
+				// The Mode setter ignores a no-op assignment, so only cross to the UI thread when
+				// the mode actually changes — otherwise this blocks the UI every 500 ms for nothing.
+				if (target != Mode)
 				{
-					Mode = anyOverlappingWindows ? WindowMode.OffScreen : WindowMode.OnScreen;
-				});
+					Dispatcher.Invoke(() =>
+					{
+						Mode = target;
+					});
+				}
 			}
 		}
 
