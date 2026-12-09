@@ -23,6 +23,13 @@ namespace StageManager.Services
 		public static readonly bool IsRight = Settings.GetSidebarOnRight();
 
 		/// <summary>
+		/// True when the cards are drawn flat instead of tilted in 3D. Unlike the side, this can
+		/// change while the app runs: nothing is baked in, the tilt angles and card sizes are
+		/// re-read from here whenever they are computed.
+		/// </summary>
+		public static bool Flat3D { get; set; } = Settings.GetDisable3DEffect();
+
+		/// <summary>
 		/// Multiplier for every card-edge angle. The tilt law and the DPs use "positive = right
 		/// end rises"; a card on the right edge is the horizontal mirror image of one on the
 		/// left, and mirroring a slope negates it.

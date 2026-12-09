@@ -219,6 +219,11 @@
                         Header="Sidebar on the right (restart to apply)"
                         IsCheckable="True"
                         IsChecked="{Binding SidebarOnRight, Mode=TwoWay}" />
+                    <MenuItem
+                        Style="{StaticResource TrayMenuItemStyle}"
+                        Header="Disable 3D effect"
+                        IsCheckable="True"
+                        IsChecked="{Binding Disable3DEffect, Mode=TwoWay}" />
                     <Separator Style="{StaticResource TrayMenuSeparatorStyle}" />
                     <MenuItem
                         Style="{StaticResource TrayMenuItemStyle}"

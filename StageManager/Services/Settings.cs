@@ -37,5 +37,18 @@ namespace StageManager.Services
 			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
 			return key?.GetValue("SidebarOnRight") is int i && i != 0;
 		}
+
+		/// <summary>Turns the 3D tilt of the sidebar cards off, leaving them flat.</summary>
+		public static void SetDisable3DEffect(bool disabled)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("Disable3DEffect", disabled ? 1 : 0, RegistryValueKind.DWord);
+		}
+
+		public static bool GetDisable3DEffect()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("Disable3DEffect") is int i && i != 0;
+		}
 	}
 }

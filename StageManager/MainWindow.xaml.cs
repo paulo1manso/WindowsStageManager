@@ -132,6 +132,32 @@ namespace StageManager
 			}
 		}
 
+		private bool _disable3DEffect;
+
+		/// <summary>
+		/// Draws the sidebar cards flat instead of tilted in 3D. Applies immediately: the tilt
+		/// angles and card sizes are recomputed from <see cref="SidebarLayout.Flat3D"/>.
+		/// </summary>
+		public bool Disable3DEffect
+		{
+			get => _disable3DEffect;
+			set
+			{
+				if (_disable3DEffect == value)
+					return;
+
+				_disable3DEffect = value;
+				Settings.SetDisable3DEffect(value);
+				SidebarLayout.Flat3D = value;
+				RaisePropertyChanged(nameof(Disable3DEffect));
+
+				// Flat cards drop the perspective squeeze, so their size changes too.
+				foreach (var scene in Scenes)
+					scene.UpdatePreviewSizes();
+				AssignRowTilts();
+			}
+		}
+
 		public bool HideDesktopIcons
 		{
 			get => _hideDesktopIcons;
@@ -157,6 +183,7 @@ namespace StageManager
 			// Load initial setting BEFORE UI initialization
 			_hideDesktopIcons = Settings.GetHideDesktopIcons();
 			_sidebarOnRight = Settings.GetSidebarOnRight();
+			_disable3DEffect = Settings.GetDisable3DEffect();
 
 			InitializeComponent();
 

@@ -98,6 +98,11 @@ namespace StageManager.Model
 		/// </summary>
 		public static double EdgeTiltDegreesAt(double yDip)
 		{
+			// Flat cards: no tilt at all. Zero angles solve to zero shear and zero sprite rotation
+			// (see CompositionThumbnail.SolveEdgeAngles), i.e. a plain rectangle, for tiles and
+			// flying cards alike since both take their angles from here.
+			if (Services.SidebarLayout.Flat3D) return 0.0;
+
 			double screenH = System.Windows.SystemParameters.PrimaryScreenHeight;
 			if (screenH <= 0.0) return 0.0;
 			double d = screenH * EdgePerspectiveDistanceRatio;
@@ -131,7 +136,8 @@ namespace StageManager.Model
 			// leaves only the width up to ~7% narrow on the widest cards
 			// (which macOS clips at the strip edge anyway).
 			double dDip = System.Windows.SystemParameters.PrimaryScreenHeight * EdgePerspectiveDistanceRatio;
-			double squeeze = 1.0 - cardW / (2.0 * dDip);
+			// The squeeze only compensates the perspective foreshortening; a flat card has none.
+			double squeeze = Services.SidebarLayout.Flat3D ? 1.0 : 1.0 - cardW / (2.0 * dDip);
 			return (cardW * squeeze, cardH * squeeze);
 		}
 
