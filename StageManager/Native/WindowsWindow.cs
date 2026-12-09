@@ -214,41 +214,88 @@ namespace StageManager.Native
 
 		// Removed AreCaptionButtonsVisible – see comment above.
 
+		// Built once: IsCandidate runs for every window-show event system-wide, and these used
+		// to be re-allocated as Lists (with linear lookups) on each call.
+		private static readonly HashSet<string> IgnoredClasses = new(StringComparer.Ordinal)
+		{
+			"TaskManagerWindow",
+			"MSCTFIME UI",
+			"SHELLDLL_DefView",
+			"LockScreenBackstopFrame",
+			"Progman",
+			"Shell_TrayWnd", // Windows 11 start
+			"WorkerW"
+		};
+
+		private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.Ordinal)
+		{
+			"SearchUI",
+			"ShellExperienceHost",
+			"PeopleExperienceHost",
+			"LockApp",
+			"StartMenuExperienceHost",
+			"SearchApp",
+			"SearchHost", // Windows 11 search
+			"search", // Windows 11 RTM search
+			"ScreenClippingHost",
+			"Microsoft.CmdPal.UI" // VS ‘Command Palette’ floating window
+		};
+
+		// A transient popup is smaller than this fraction of its monitor's work area in both
+		// dimensions. Toasts and floating call widgets sit well below it; real app windows,
+		// even small ones like a calculator, are rarely this small AND frameless AND topmost.
+		private const double TransientPopupMaxAreaFraction = 0.25;
+
+		/// <summary>
+		/// True for a small, always-on-top window that has no title bar: notification toasts
+		/// (e.g. the Teams incoming-call popup), floating widgets and similar. They show up
+		/// for a few seconds, are not something the user switches between, and used to
+		/// create a scene of their own that vanished again when the popup closed.
+		/// <para>
+		/// All three conditions have to hold. A topmost window with a title bar is a user
+		/// choice ("always on top"); a frameless window that is not topmost is an ordinary
+		/// custom-chrome app. Evaluated once at registration, so a window that turns topmost
+		/// later is not caught.
+		/// </para>
+		/// </summary>
+		private bool IsTransientPopup()
+		{
+			var exStyle = Win32.GetWindowExStyleLongPtr(_handle);
+			if (!exStyle.HasFlag(Win32.WS_EX.WS_EX_TOPMOST))
+				return false;
+
+			var style = Win32.GetWindowStyleLongPtr(_handle);
+			if (style.HasFlag(Win32.WS.WS_CAPTION))
+				return false;
+
+			var rect = new Win32.Rect();
+			if (!Win32.GetWindowRect(_handle, ref rect))
+				return false;
+
+			var workArea = System.Windows.Forms.Screen.FromHandle(_handle).WorkingArea;
+			if (workArea.Width <= 0 || workArea.Height <= 0)
+				return false;
+
+			return rect.Width < workArea.Width * TransientPopupMaxAreaFraction
+				&& rect.Height < workArea.Height * TransientPopupMaxAreaFraction;
+		}
+
 		public bool IsCandidate()
 		{
 			if (!CanLayout)
 				return false;
 
-			var ignoreClasses = new List<string>()
-			{
-				"TaskManagerWindow",
-				"MSCTFIME UI",
-				"SHELLDLL_DefView",
-				"LockScreenBackstopFrame",
-				"Progman",
-				"Shell_TrayWnd", // Windows 11 start
-				"WorkerW"
-			};
-
-			if (ignoreClasses.Contains(Class))
+			if (IgnoredClasses.Contains(Class))
 				return false;
 
-			var ignoreProcesses = new List<string>()
-			{
-				"SearchUI",
-				"ShellExperienceHost",
-				"PeopleExperienceHost",
-				"LockApp",
-				"StartMenuExperienceHost",
-				"SearchApp",
-				"SearchHost", // Windows 11 search
-				"search", // Windows 11 RTM search
-				"ScreenClippingHost",
-				"Microsoft.CmdPal.UI" // VS ‘Command Palette’ floating window
-			};
-
-			if (ignoreProcesses.Contains(ProcessName))
+			if (IgnoredProcesses.Contains(ProcessName))
 				return false;
+
+			if (IsTransientPopup())
+			{
+				Log.Window("TRACK", "Transient popup (topmost, frameless, small), ignoring", this);
+				return false;
+			}
 
 			return true;
 		}
