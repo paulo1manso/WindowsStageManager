@@ -469,7 +469,9 @@ namespace StageManager.Controls
 		internal static Matrix4x4 ComposeTransform(double angleDegrees, double scale, double basePixelWidth, double pixelWidth, double pixelHeight)
 		{
 			var s = (float)scale;
-			var tx = (float)((scale - 1.0) * basePixelWidth / 2.0);
+			// Anchor on the sprite's screen-side edge: left tray pins the left edge, right tray
+			// the right edge (the shift flips sign), so a popped tile grows toward the stage.
+			var tx = (float)((scale - 1.0) * basePixelWidth / 2.0 * (Services.SidebarLayout.IsRight ? -1.0 : 1.0));
 
 			// No identity early-out: the perspective below is applied to EVERY tile,
 			// so even a flat middle row (angle 0, scale 1, no pull) gets the trapezoid.

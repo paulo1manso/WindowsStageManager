@@ -21,5 +21,21 @@ namespace StageManager.Services
 			// Treat legacy strings the same way so existing users keep their expected behavior.
 			return true;
 		}
+
+		/// <summary>
+		/// Whether the sidebar docks to the right screen edge instead of the left. Read once at
+		/// startup (see <see cref="SidebarLayout"/>); a change applies on the next launch.
+		/// </summary>
+		public static void SetSidebarOnRight(bool onRight)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("SidebarOnRight", onRight ? 1 : 0, RegistryValueKind.DWord);
+		}
+
+		public static bool GetSidebarOnRight()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("SidebarOnRight") is int i && i != 0;
+		}
 	}
 }

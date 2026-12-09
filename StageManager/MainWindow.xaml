@@ -7,6 +7,7 @@
     xmlns:local="clr-namespace:StageManager"
     xmlns:controls="clr-namespace:StageManager.Controls"
     xmlns:conv="clr-namespace:StageManager.Converters"
+    xmlns:svc="clr-namespace:StageManager.Services"
     xmlns:i="http://schemas.microsoft.com/xaml/behaviors"
     xmlns:tb="http://www.hardcodet.net/taskbar"
     mc:Ignorable="d"
@@ -29,7 +30,7 @@
                  origin pushed the left edge out by (scale-1)*width/2 and a hovered
                  tile visibly broke the column. CompositionThumbnail.ComposeTransform
                  mirrors this anchor for the HwndHost surface. -->
-            <Setter Property="RenderTransformOrigin" Value="0,0.5" />
+            <Setter Property="RenderTransformOrigin" Value="{x:Static svc:SidebarLayout.HoverOrigin}" />
             <Setter Property="RenderTransform">
                 <Setter.Value>
                     <ScaleTransform ScaleX="1" ScaleY="1" />
@@ -127,9 +128,9 @@
         VerticalAlignment="Center">
         <ItemsControl
             Name="scenesControl"
-            HorizontalAlignment="Left"
+            HorizontalAlignment="{x:Static svc:SidebarLayout.TileAlignment}"
             VerticalAlignment="Center"
-            Padding="22, 0, 0, 0"
+            Padding="{x:Static svc:SidebarLayout.ListPadding}"
             ItemsSource="{Binding Scenes}"
             PreviewMouseLeftButtonDown="ScenesControl_PreviewMouseLeftButtonDown"
             MouseMove="ScenesControl_MouseMove"
@@ -171,7 +172,7 @@
                                     <controls:CompositionThumbnail
                                         PreviewHandle="{Binding Handle}"
                                         CornerRadius="8"
-                                        HorizontalAlignment="Left"
+                                        HorizontalAlignment="{x:Static svc:SidebarLayout.TileAlignment}"
                                         TopEdgeDegrees="{Binding DataContext.TiltTopDegrees, RelativeSource={RelativeSource AncestorType=Grid, AncestorLevel=2}}"
                                         BottomEdgeDegrees="{Binding DataContext.TiltBottomDegrees, RelativeSource={RelativeSource AncestorType=Grid, AncestorLevel=2}}"
                                         Width="{Binding PreviewWidth}"
@@ -213,6 +214,11 @@
                         Header="Hide desktop icons"
                         IsCheckable="True"
                         IsChecked="{Binding HideDesktopIcons, Mode=TwoWay}" />
+                    <MenuItem
+                        Style="{StaticResource TrayMenuItemStyle}"
+                        Header="Sidebar on the right (restart to apply)"
+                        IsCheckable="True"
+                        IsChecked="{Binding SidebarOnRight, Mode=TwoWay}" />
                     <Separator Style="{StaticResource TrayMenuSeparatorStyle}" />
                     <MenuItem
                         Style="{StaticResource TrayMenuItemStyle}"

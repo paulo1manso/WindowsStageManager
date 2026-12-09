@@ -150,6 +150,14 @@ namespace StageManager.Composition
 				_contentVisual.Children.InsertAtTop(_spriteVisual);
 				_rootContainer.Children.InsertAtTop(_contentVisual);
 
+				// The card is drawn sheared and rotated in 3D, so its top and bottom edges
+				// are slanted lines. Composition's default composes bitmap and clip edges
+				// without antialiasing, which turns every slanted edge into a staircase.
+				// Soft antialiases them; set on the root it covers the whole subtree.
+				_rootContainer.BorderMode = CompositionBorderMode.Soft;
+				_contentVisual.BorderMode = CompositionBorderMode.Soft;
+				_spriteVisual.BorderMode = CompositionBorderMode.Soft;
+
 				BuildPool();
 				Log.Info("CAPSESS", $"Started capture for 0x{_hwnd:X}");
 			}

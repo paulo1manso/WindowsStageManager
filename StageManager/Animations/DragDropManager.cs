@@ -57,8 +57,24 @@ namespace StageManager.Animations
 		private IWindow? _trackedWindow;
 		private Rect _originalWindowRect;
 		private Size _targetThumbSize = new Size(120, 80);
-		private double _bufferRightPhysical;
-		private double _sidebarWidthPhysical;
+		// Screen X (physical pixels) of the two zone boundaries. _sidebarEdgePhysical is the
+		// sidebar's inner edge — the one facing the stage — and _bufferEdgePhysical is the outer
+		// edge of the buffer zone beyond it. On the left side the buffer lies to the right of
+		// the sidebar, on the right side to its left; every comparison below goes through the
+		// helpers so neither side is special-cased inline.
+		private double _bufferEdgePhysical;
+		private double _sidebarEdgePhysical;
+
+		private static bool SidebarOnRight => Services.SidebarLayout.IsRight;
+
+		/// <summary>Cursor is inside the sidebar or the buffer zone (strictly past the buffer's outer edge).</summary>
+		private bool PastBufferEdge(double x) => SidebarOnRight ? x > _bufferEdgePhysical : x < _bufferEdgePhysical;
+
+		/// <summary>Cursor has left the buffer zone toward the stage (strictly).</summary>
+		private bool BeyondBufferEdge(double x) => SidebarOnRight ? x < _bufferEdgePhysical : x > _bufferEdgePhysical;
+
+		/// <summary>Cursor is inside the sidebar itself.</summary>
+		private bool InsideSidebar(double x) => SidebarOnRight ? x > _sidebarEdgePhysical : x < _sidebarEdgePhysical;
 		private Win32.WS _originalStyle;
 		// Sampled once per drag, like the tray→stage direction does. The property behind it
 		// caches, but this keeps the per-frame path free of delegate calls entirely.
@@ -122,8 +138,18 @@ namespace StageManager.Animations
 			_targetThumbSize = new Size(Math.Max(1, cardW), Math.Max(1, cardH));
 
 			_dragDpi = _getDpiScale();
-			_sidebarWidthPhysical = _getSidebarWidth() * _dragDpi.X;
-			_bufferRightPhysical = _sidebarWidthPhysical + BufferWidthLogical * _dragDpi.X;
+			var sidebarWidthPhysical = _getSidebarWidth() * _dragDpi.X;
+			var bufferWidthPhysical = BufferWidthLogical * _dragDpi.X;
+			if (SidebarOnRight)
+			{
+				_sidebarEdgePhysical = Services.SidebarLayout.WorkAreaRightPhysical() - sidebarWidthPhysical;
+				_bufferEdgePhysical = _sidebarEdgePhysical - bufferWidthPhysical;
+			}
+			else
+			{
+				_sidebarEdgePhysical = sidebarWidthPhysical;
+				_bufferEdgePhysical = _sidebarEdgePhysical + bufferWidthPhysical;
+			}
 
 			State = DragState.TrackingWindowDrag;
 			StartFrameLoop();
@@ -230,7 +256,7 @@ namespace StageManager.Animations
 				{
 					Win32.SetWindowStyleLongPtr(window.Handle, _originalStyle);
 
-					if (cursorX < _sidebarWidthPhysical)
+					if (InsideSidebar(cursorX))
 					{
 						Log.Window("DRAG", "Dropped in sidebar, separating window", window);
 						_ghost.Hide();
@@ -355,13 +381,13 @@ namespace StageManager.Animations
 						Win32.SetWindowPosFlags.IgnoreResize | Win32.SetWindowPosFlags.DoNotActivate);
 				}
 
-				if (mouseX < _bufferRightPhysical)
+				if (PastBufferEdge(mouseX))
 					EnterBufferZone(_trackedWindow);
 				return;
 			}
 
 			// Exit buffer zone (cursor dragged back right)
-			if (mouseX > _bufferRightPhysical)
+			if (BeyondBufferEdge(mouseX))
 			{
 				ExitBufferZone();
 				return;
@@ -371,8 +397,9 @@ namespace StageManager.Animations
 			// TakeOverFromMoveLoop) and OnWindowMoved catches anything that still moves.
 
 			// Interpolate ghost size: t=0 at buffer edge, t=1 at sidebar edge
-			var bufferWidth = _bufferRightPhysical - _sidebarWidthPhysical;
-			var t = Math.Clamp((_bufferRightPhysical - mouseX) / bufferWidth, 0.0, 1.0);
+			var bufferWidth = Math.Abs(_bufferEdgePhysical - _sidebarEdgePhysical);
+			var travelled = SidebarOnRight ? mouseX - _bufferEdgePhysical : _bufferEdgePhysical - mouseX;
+			var t = Math.Clamp(travelled / bufferWidth, 0.0, 1.0);
 
 			// Lerp in logical coordinates; convert physical cursor to logical
 			var ghostW = Lerp(_originalWindowRect.Width, _targetThumbSize.Width, t);

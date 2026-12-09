@@ -112,6 +112,26 @@ namespace StageManager
 
 		public bool EnableWindowPullToScene = true;
 
+		private bool _sidebarOnRight;
+
+		/// <summary>
+		/// Docks the sidebar to the right screen edge. Only stores the choice: the side is read
+		/// once at startup (see <see cref="SidebarLayout"/>), so it applies on the next launch.
+		/// </summary>
+		public bool SidebarOnRight
+		{
+			get => _sidebarOnRight;
+			set
+			{
+				if (_sidebarOnRight != value)
+				{
+					_sidebarOnRight = value;
+					Settings.SetSidebarOnRight(value);
+					RaisePropertyChanged(nameof(SidebarOnRight));
+				}
+			}
+		}
+
 		public bool HideDesktopIcons
 		{
 			get => _hideDesktopIcons;
@@ -136,6 +156,7 @@ namespace StageManager
 
 			// Load initial setting BEFORE UI initialization
 			_hideDesktopIcons = Settings.GetHideDesktopIcons();
+			_sidebarOnRight = Settings.GetSidebarOnRight();
 
 			InitializeComponent();
 
@@ -303,7 +324,7 @@ namespace StageManager
 			// follow window position regardless of opacity — Left=-Width keeps them culled by DWM
 			// during setup so the user only sees the final slide-in.
 			Opacity = 0;
-			Left = -Width;
+			Left = SidebarLayout.ParkedLeft(Width);
 
 			StartHook();
 		}
@@ -460,17 +481,19 @@ namespace StageManager
 					var c = scenesControl.ItemContainerGenerator.ContainerFromItem(sm) as FrameworkElement;
 					if (c == null) return Rect.Empty;
 					var tl = c.TranslatePoint(new Point(0, 0), this);
-					return new Rect(tl.X, tl.Y, c.ActualWidth, c.ActualHeight);
+					// Window-relative → screen: the window is parked now but will dock at
+					// DockedLeft (0 on the left, so nothing changes there).
+					return new Rect(tl.X + SidebarLayout.DockedLeft(Width), tl.Y, c.ActualWidth, c.ActualHeight);
 				}, GetWorkAreaBounds());
 
 				// Reveal: alpha→1 while still off-screen, then animate Left from -Width to 0 in
 				// lockstep with the icon-overlay canvas RenderTransform (same duration + easing).
 				Opacity = 1;
-				_iconOverlay.SlideIn(-Width, startupDuration, startupEasing);
+				_iconOverlay.SlideIn(SidebarLayout.SlideOffset(Width), startupDuration, startupEasing);
 
 				var slideIn = new DoubleAnimationUsingKeyFrames { Duration = new Duration(startupDuration) };
-				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(-Width, KeyTime.FromPercent(0)));
-				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromPercent(1.0), startupEasing));
+				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(SidebarLayout.ParkedLeft(Width), KeyTime.FromPercent(0)));
+				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(SidebarLayout.DockedLeft(Width), KeyTime.FromPercent(1.0), startupEasing));
 				slideIn.Completed += (_, _) => _startupSlideComplete = true;
 				BeginAnimation(LeftProperty, slideIn);
 			});
@@ -571,7 +594,7 @@ namespace StageManager
 			// Stay parked off-screen until the startup slide-in animation finishes; otherwise this
 			// firing during the initial layout pass yanks the window back to Left=0 and leaks the
 			// pre-slide visual state (scenes appearing, active scene removal, icon flicker).
-			this.Left = _startupSlideComplete ? 0 : -Width;
+			this.Left = _startupSlideComplete ? SidebarLayout.DockedLeft(Width) : SidebarLayout.ParkedLeft(Width);
 			this.Top = 0;
 			this.Height = area.Height;
 			RefreshIconOverlay();
@@ -684,9 +707,14 @@ namespace StageManager
 				// count as "released outside" at 200% scale, so an ordinary click on the right of a
 				// tile pulled its window onto the stage instead of switching to it.
 				var sidebarRightPhysical = _lastWidth * _lastDpiX;
-				if (!IsSidebarDragging && e.Data.X > sidebarRightPhysical && _mouseDownScene is object)
+				// "Released outside the sidebar" is toward the stage: past its inner edge, which
+				// is its right edge on the left side and its left edge on the right side.
+				var releasedOutside = SidebarLayout.IsRight
+					? e.Data.X < SidebarLayout.WorkAreaRightPhysical() - sidebarRightPhysical
+					: e.Data.X > sidebarRightPhysical;
+				if (!IsSidebarDragging && releasedOutside && _mouseDownScene is object)
 				{
-					Log.Info("DRAG", $"Pulled window from scene '{_mouseDownScene.Title}' (mouseX={e.Data.X} > sidebarRight={sidebarRightPhysical})");
+					Log.Info("DRAG", $"Pulled window from scene '{_mouseDownScene.Title}' (mouseX={e.Data.X}, sidebarWidthPhysical={sidebarRightPhysical}, right={SidebarLayout.IsRight})");
 					this.Dispatcher.Invoke(() =>
 					{
 						SceneManager.PopWindowFrom(_mouseDownScene.Scene).SafeFireAndForget();
@@ -815,15 +843,21 @@ namespace StageManager
 
 			var prevPhase = _sidebarDragPhase;
 
+			// How far the cursor is past the sidebar's inner edge (the one facing the stage), in
+			// DIPs; <= 0 means inside the sidebar. pos is window-relative, and the window spans
+			// x = 0..Width on either side, so the inner edge is x = Width on the left side and
+			// x = 0 on the right side.
+			double depth = SidebarLayout.IsRight ? -pos.X : pos.X - _lastWidth;
+
 			// Transition back from PastBuffer: hide real window, restore ghost
-			if (_sidebarDragPhase == SidebarDragPhase.PastBuffer && pos.X <= _sidebarDragBufferRight)
+			if (_sidebarDragPhase == SidebarDragPhase.PastBuffer && depth <= DragDropManager.BufferWidthLogical)
 			{
 				HideSidebarDragRealWindow();
 				_sidebarDragGhost.SetVisible(true);
-				Log.Info("DRAG", $"Phase: PastBuffer → {(pos.X <= _sidebarDragBufferLeft ? "InSidebar" : "InBuffer")}");
+				Log.Info("DRAG", $"Phase: PastBuffer → {(depth <= 0 ? "InSidebar" : "InBuffer")}");
 			}
 
-			if (pos.X <= _sidebarDragBufferLeft)
+			if (depth <= 0)
 			{
 				_sidebarDragPhase = SidebarDragPhase.InSidebar;
 
@@ -834,11 +868,11 @@ namespace StageManager
 					_sidebarDragThumbRect.Height,
 						CompositionThumbnail.TrayTiltDegrees);
 			}
-			else if (pos.X <= _sidebarDragBufferRight)
+			else if (depth <= DragDropManager.BufferWidthLogical)
 			{
 				_sidebarDragPhase = SidebarDragPhase.InBuffer;
 
-				double t = Math.Clamp((pos.X - _sidebarDragBufferLeft) / DragDropManager.BufferWidthLogical, 0.0, 1.0);
+				double t = Math.Clamp(depth / DragDropManager.BufferWidthLogical, 0.0, 1.0);
 				double ghostW = DragDropManager.Lerp(_sidebarDragThumbRect.Width, _sidebarDragWindowRect.Width, t);
 				double ghostH = DragDropManager.Lerp(_sidebarDragThumbRect.Height, _sidebarDragWindowRect.Height, t);
 
@@ -1348,7 +1382,7 @@ namespace StageManager
 
 		private void ApplyWindowMode()
 		{
-			var newLeft = Mode == StageManager.WindowMode.OffScreen ? (-1 * Width) : 0.0;
+			var newLeft = Mode == StageManager.WindowMode.OffScreen ? SidebarLayout.ParkedLeft(Width) : SidebarLayout.DockedLeft(Width);
 			if (Left == newLeft)
 				return;
 
@@ -1375,7 +1409,9 @@ namespace StageManager
 				return;
 			}
 
-			var isIncoming = newLeft > Left;
+			// Incoming = moving toward the screen's inside: rightward off the left edge,
+			// leftward off the right edge.
+			var isIncoming = SidebarLayout.IsRight ? newLeft < Left : newLeft > Left;
 			var easingMode = isIncoming ? EasingMode.EaseOut : EasingMode.EaseIn;
 			var duration = TimeSpan.FromSeconds(0.5);
 			var easingFunction = new PowerEase { EasingMode = easingMode };
@@ -1384,13 +1420,13 @@ namespace StageManager
 			{
 				// Snap to final position, force layout, position icons at correct coords, then animate
 				BeginAnimation(LeftProperty, null);
-				Left = 0;
+				Left = SidebarLayout.DockedLeft(Width);
 				UpdateLayout();
 				_iconOverlay.Enabled = true;
 				var visible = Scenes.Where(s => s.IsVisible).ToList();
 				_iconOverlay.UpdateIcons(visible, s => GetSceneThumbnailScreenBounds(s), GetWorkAreaBounds());
-				_iconOverlay.SlideIn(-Width, duration, easingFunction);
-				Left = -Width;
+				_iconOverlay.SlideIn(SidebarLayout.SlideOffset(Width), duration, easingFunction);
+				Left = SidebarLayout.ParkedLeft(Width);
 				// MainWindow's Topmost flip in the Mode setter pushed the
 				// sidebar above the icon overlay in the topmost z-stack.
 				// Re-assert overlay HWND_TOPMOST so icons render on top.
@@ -1399,10 +1435,10 @@ namespace StageManager
 			else
 			{
 				_iconOverlay.Enabled = false;
-				_iconOverlay.SlideOut(-Width, duration, easingFunction);
+				_iconOverlay.SlideOut(SidebarLayout.SlideOffset(Width), duration, easingFunction);
 			}
 
-			// 0%-keyframe = current Left so outgoing (Left=0 → -Width) animates
+			// 0%-keyframe = current Left so outgoing (docked → parked) animates
 			// instead of snapping. Incoming sets Left=-Width above so it still
 			// picks up from the correct start.
 			var animation = new DoubleAnimationUsingKeyFrames { Duration = new Duration(duration) };
@@ -1443,7 +1479,11 @@ namespace StageManager
 		{
 			Interlocked.Exchange(ref _mouseX, e.Data.X);
 
-			if (Mode == WindowMode.OffScreen && e.Data.X <= 44)
+			// 44 px strip at the screen border the sidebar is docked to.
+			var atDockEdge = SidebarLayout.IsRight
+				? e.Data.X >= SidebarLayout.ScreenRightPhysical() - 44
+				: e.Data.X <= 44;
+			if (Mode == WindowMode.OffScreen && atDockEdge)
 			{
 				Dispatcher.Invoke(() => Mode = WindowMode.Flyover);
 			}
@@ -1487,11 +1527,22 @@ namespace StageManager
 			if (SceneManager.IsDesktopView)
 				return;
 
-			bool doesOverlap(IWindowLocation loc) => loc.State == Native.Window.WindowState.Maximized || (loc.State == Native.Window.WindowState.Normal && loc.X < _lastWidth * STOW_OVERLAP_FRACTION);
+			// Physical pixels throughout on the right: window rects and mouse-hook X are both
+			// physical, so the sidebar's DIP width is scaled before comparing. The left side
+			// keeps its original comparison untouched.
+			var rightEdge = SidebarLayout.IsRight ? SidebarLayout.WorkAreaRightPhysical() : 0.0;
+			var sidebarPhysical = _lastWidth * _lastDpiX;
+
+			bool doesOverlap(IWindowLocation loc) => loc.State == Native.Window.WindowState.Maximized || (loc.State == Native.Window.WindowState.Normal &&
+				(SidebarLayout.IsRight
+					? loc.X + loc.Width > rightEdge - sidebarPhysical * STOW_OVERLAP_FRACTION
+					: loc.X < _lastWidth * STOW_OVERLAP_FRACTION));
 
 			var anyOverlappingWindows = windows.Any(w => doesOverlap(w.Location));
 
-			var containsMouse = Interlocked.Read(ref _mouseX) <= _lastWidth;
+			var containsMouse = SidebarLayout.IsRight
+				? Interlocked.Read(ref _mouseX) >= rightEdge - sidebarPhysical
+				: Interlocked.Read(ref _mouseX) <= _lastWidth;
 			var setMode = Mode == WindowMode.OnScreen && !containsMouse
 							|| Mode == WindowMode.OffScreen
 							|| (Mode == WindowMode.Flyover && !containsMouse);
@@ -1519,8 +1570,12 @@ namespace StageManager
 			var bufferW = DragDropManager.BufferWidthLogical;
 			var workArea = GetWorkAreaBounds();
 			_debugZoneOverlay.Show(
-				new Rect(0, 0, sidebarW, workArea.Height),
-				new Rect(sidebarW, 0, bufferW, workArea.Height),
+				SidebarLayout.IsRight
+					? new Rect(workArea.Right - sidebarW, 0, sidebarW, workArea.Height)
+					: new Rect(0, 0, sidebarW, workArea.Height),
+				SidebarLayout.IsRight
+					? new Rect(workArea.Right - sidebarW - bufferW, 0, bufferW, workArea.Height)
+					: new Rect(sidebarW, 0, bufferW, workArea.Height),
 				workArea);
 		}
 

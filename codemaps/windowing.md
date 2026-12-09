@@ -91,6 +91,10 @@ Grouping key is the process file name — every window of one process is one sce
 `GetSceneableWindows` is the single filter: not persistent, `CanLayout`, non-empty `ProcessFileName`,
 non-empty `Title`. Anything bypassing it will pick up shell and tool windows.
 
+`WindowsWindow.IsCandidate` (registration-time filter) also rejects transient popups — topmost, no title bar,
+smaller than 25 % of the monitor work area in both dimensions (toasts, floating call widgets). Evaluated once, so a
+window that turns topmost after it is shown is not caught.
+
 ## Hide/show policy — `StageManager.Strategies`
 
 `IWindowStrategy` — `Show(IWindow)` / `Hide(IWindow)`. Three implementations, chosen by `SceneManager`:
@@ -126,7 +130,8 @@ called on window destroy.
 | `ThemeManager.cs` | 60 | swaps `Themes/*.xaml`, listens for OS light/dark change |
 | `SceneSnapshot.cs` | 59 | persist/restore scene layout; `record Snapshot(long[] ActiveSceneHandles, SceneEntry[] Scenes)` |
 | `AutoStart.cs` | 34 | `HKCU\...\Run` registry entry |
-| `Settings.cs` | 24 | `Get/SetHideDesktopIcons` |
+| `Settings.cs` | 40 | `Get/SetHideDesktopIcons`, `Get/SetSidebarOnRight` |
+| `SidebarLayout.cs` | 100 | which screen edge the sidebar docks to; read once at startup. `DockedLeft`, `ParkedLeft`, `SlideOffset`, `TiltSign`, XAML-bound alignment/padding/hover origin, physical work-area edge for the mouse hook |
 
 `UpdateService` drives a `private enum UpdateState { Idle, Checking, UpToDate, Available, Downloading, Ready, Error }`
 consumed by the tray menu in `MainWindow`.
@@ -160,3 +165,8 @@ and leaks capture sessions that DWM keeps feeding.
 - `Scenes` mutations raise `CollectionChanged` synchronously and handlers re-enter; index-based
   `RemoveAt`/`Insert` needs a clamp. See `MainWindow.ApplyCurrentSceneSelection`.
 - Multi-monitor is single-display only today — one sidebar, primary monitor.
+- Right-docked sidebar (`SidebarLayout.IsRight`) is the mirror image of the left one: every position
+  and drag-zone comparison goes through `SidebarLayout`, and the tilt law is negated in
+  `SceneModel.EdgeTiltDegreesAt`. The side is fixed for the process lifetime; the tray toggle only
+  stores it. It assumes the primary monitor is the right-most one — parked at the work-area edge, the
+  sidebar would show on a neighbour to the right.

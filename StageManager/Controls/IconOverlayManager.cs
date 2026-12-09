@@ -179,13 +179,19 @@ namespace StageManager.Controls
             else
             {
                 var leftShift = (count <= CompactThreshold) ? SmallSceneLeftShift : 0;
-                firstCenterX = bounds.X + leftShift + visualSize / 2;
+                // Icons sit on the card's screen-side bottom corner and run away from it, so on
+                // the right dock the whole strip is mirrored: it starts at the right edge and
+                // steps leftward (negative stride below).
+                firstCenterX = Services.SidebarLayout.IsRight
+                    ? bounds.Right - leftShift - visualSize / 2
+                    : bounds.X + leftShift + visualSize / 2;
             }
 
             return new LayoutParams
             {
                 VisualSize = visualSize,
-                VisualStride = stride,
+                // The filtered row is centred on the card, so it keeps running left to right.
+                VisualStride = (Services.SidebarLayout.IsRight && !filtered) ? -stride : stride,
                 FirstVisualCenterX = firstCenterX,
                 VisualCenterY = visualCenterY,
                 Scale = scale,

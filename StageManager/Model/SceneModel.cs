@@ -101,7 +101,10 @@ namespace StageManager.Model
 			double screenH = System.Windows.SystemParameters.PrimaryScreenHeight;
 			if (screenH <= 0.0) return 0.0;
 			double d = screenH * EdgePerspectiveDistanceRatio;
-			return Math.Atan((yDip - screenH / 2.0) / d) * 180.0 / Math.PI;
+			// A right-docked tray is the mirror image of a left-docked one, and mirroring a
+			// slope negates it. Every angle in the app comes from here or from a tile's DPs
+			// (which are assigned from here), so this one factor mirrors tiles and flying cards.
+			return Services.SidebarLayout.TiltSign * Math.Atan((yDip - screenH / 2.0) / d) * 180.0 / Math.PI;
 		}
 
 		/// <summary>
