@@ -18,6 +18,10 @@ namespace StageManager.Strategies
 		// Saved on-screen position so Show() can restore the parked window.
 		private static readonly Dictionary<IntPtr, (int X, int Y)> _originalPositions = new();
 
+		// Size the window had when it was parked. Some apps (Photoshop) resize themselves when
+		// they are moved off every monitor, or when they come back; Show puts the size back.
+		private static readonly Dictionary<IntPtr, (int W, int H)> _originalSizes = new();
+
 		// Atomic state management
 		private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, System.Threading.SemaphoreSlim> _windowLocks = new();
 		private static readonly object _globalLock = new object();
@@ -53,6 +57,7 @@ namespace StageManager.Strategies
 			lock (_globalLock)
 			{
 				_originalPositions.Remove(hWnd);
+				_originalSizes.Remove(hWnd);
 			}
 		}
 
@@ -71,6 +76,7 @@ namespace StageManager.Strategies
 			lock (_globalLock)
 			{
 				_originalPositions.Remove(hWnd);
+				_originalSizes.Remove(hWnd);
 			}
 		}
 
@@ -144,6 +150,26 @@ namespace StageManager.Strategies
 							Win32.SetWindowPosFlags.IgnoreResize |
 							Win32.SetWindowPosFlags.DoNotActivate);
 						_originalPositions.Remove(hWnd);
+
+						// The app may have resized itself while parked or on the way back.
+						if (_originalSizes.TryGetValue(hWnd, out var size))
+						{
+							_originalSizes.Remove(hWnd);
+							if (!Win32.IsZoomed(hWnd))
+							{
+								var now = new Win32.Rect();
+								Win32.GetWindowRect(hWnd, ref now);
+								if (now.Right - now.Left != size.W || now.Bottom - now.Top != size.H)
+								{
+									Log.Window("OPACITY", $"Size changed while parked ({now.Right - now.Left}x{now.Bottom - now.Top} → {size.W}x{size.H}), restoring", window);
+									Win32.SetWindowPos(hWnd, IntPtr.Zero,
+										0, 0, size.W, size.H,
+										Win32.SetWindowPosFlags.IgnoreMove |
+										Win32.SetWindowPosFlags.IgnoreZOrder |
+										Win32.SetWindowPosFlags.DoNotActivate);
+								}
+							}
+						}
 					}
 				}
 				var tMove = Stopwatch.GetTimestamp();
@@ -216,6 +242,7 @@ namespace StageManager.Strategies
 						Win32.Rect rect = new Win32.Rect();
 						Win32.GetWindowRect(hWnd, ref rect);
 						_originalPositions[hWnd] = (rect.Left, rect.Top);
+						_originalSizes[hWnd] = (rect.Right - rect.Left, rect.Bottom - rect.Top);
 					}
 				}
 

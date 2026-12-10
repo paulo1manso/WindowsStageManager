@@ -64,17 +64,19 @@ namespace StageManager.Composition
 		private SizeInt32 _lastFrameSize;
 		private SizeInt32 _lastSurfaceSize;
 
-		// Mipmapped path. Thumbnails are drawn at roughly 1/7 of the window size, and plain
+		// Downscaled path. Thumbnails are drawn at roughly 1/7 of the window size, and plain
 		// bilinear sampling of a 1920 px frame at that ratio skips most source pixels, which
-		// is the jagged, shimmering look. A mip chain lets the compositor sample a level close
-		// to the target size. Any failure drops back to the single-level surface above.
+		// is the jagged, shimmering look over the whole image. Each frame is copied into our own
+		// texture, the GPU builds its mip chain, and the level closest to (not below) the
+		// on-screen size goes into the surface, so the compositor only ever minifies by < 2x.
 		private bool _mipEnabled = true;
-		private CompositionMipmapSurface? _mipSurface;
-		private CompositionDrawingSurface?[]? _mipLevelSurfaces;
-		private ICompositionDrawingSurfaceInterop?[]? _mipLevelInterops;
 		private ID3D11Texture2D? _mipTex;
 		private ID3D11ShaderResourceView? _mipSrv;
 		private SizeInt32 _mipSize;
+		private int _mipLevels;
+		private int _lastLevelDrawn = -1;
+		// On-screen size of the card in pixels (from SetVisualSize); 0 = unknown → full size.
+		private Vector2 _targetPixels;
 		// Consecutive frames whose texture size disagreed with ContentSize.
 		private int _sizeMismatchStreak;
 		private volatile bool _disposed;
@@ -185,6 +187,7 @@ namespace StageManager.Composition
 			{
 				if (_disposed) return;
 				_hwndPixels = hwndPixels;
+				_targetPixels = basePixels;
 				if (_rootContainer is not null)
 					_rootContainer.Size = hwndPixels;
 				if (_contentVisual is not null)
@@ -201,6 +204,7 @@ namespace StageManager.Composition
 				if (_clipGeometry is not null)
 					_clipGeometry.Size = basePixels;
 				RebuildPerspective();
+				ReblitIfLevelChanged();
 			}
 		}
 
@@ -451,6 +455,10 @@ namespace StageManager.Composition
 			_lastFrameSize = size;
 		}
 
+		[System.Runtime.InteropServices.DllImport("user32.dll")]
+		[return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+		private static extern bool IsIconic(IntPtr hWnd);
+
 		private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args)
 		{
 			// Free-threaded callback — runs on a capture thread pool. Must
@@ -465,6 +473,11 @@ namespace StageManager.Composition
 
 				using var frame = sender.TryGetNextFrame();
 				if (frame is null) return;
+
+				// A minimized window has nothing to show: DWM hands out blank (transparent)
+				// frames for it, which erased the tile and left nothing to click. Keep the last
+				// real picture until the window is restored.
+				if (IsIconic(_hwnd)) return;
 
 				var contentSize = frame.ContentSize;
 				if (contentSize.Width <= 0 || contentSize.Height <= 0) return;
@@ -594,13 +607,13 @@ namespace StageManager.Composition
 			}
 		}
 
-		// Mipmapped path. Caller holds _frameLock. Returns false to ask for the fallback.
+		// Downscaled path. Caller holds _frameLock. Returns false to ask for the fallback.
 		private bool TryBlitMipmapped(ID3D11Texture2D srcTex, int w, int h)
 		{
 			try
 			{
-				if (_mipSurface is null || _mipSize.Width != w || _mipSize.Height != h)
-					RebuildMipResources(w, h);
+				if (_mipTex is null || _mipSize.Width != w || _mipSize.Height != h)
+					RebuildMipTexture(w, h);
 
 				lock (D3DDeviceHolder.ContextLock)
 				{
@@ -610,47 +623,63 @@ namespace StageManager.Composition
 					_devices.ImmediateContext.GenerateMips(_mipSrv!);
 				}
 
-				var interops = _mipLevelInterops!;
-				for (int level = 0; level < interops.Length; level++)
-				{
-					if (!CopyIntoSurface(interops[level]!, _mipTex!, (uint)level))
-						return level > 0; // level 0 failing means nothing was drawn
-				}
-				return true;
+				return BlitLevel(ChooseLevel());
 			}
 			catch (Exception ex)
 			{
-				Log.Info("CAPSESS", $"Mipmap path failed for 0x{_hwnd:X}, falling back to single level: {ex.GetType().Name}: {ex.Message}");
-				DisableMipmaps();
+				Log.Info("CAPSESS", $"Downscale path failed for 0x{_hwnd:X}, falling back to full size: {ex.GetType().Name}: {ex.Message}");
+				_mipEnabled = false;
+				DisposeMipResources();
 				return false;
 			}
 		}
 
-		private void RebuildMipResources(int w, int h)
+		// Smallest level that is still at least as big as the card on screen.
+		private int ChooseLevel()
 		{
-			if (_surfaceBrush is null) throw new InvalidOperationException("brush not ready");
+			if (_targetPixels.X < 1f || _targetPixels.Y < 1f) return 0;
+			int level = 0;
+			while (level + 1 < _mipLevels
+				&& (_mipSize.Width >> (level + 1)) >= _targetPixels.X
+				&& (_mipSize.Height >> (level + 1)) >= _targetPixels.Y)
+				level++;
+			return level;
+		}
 
-			// Build the new chain completely before touching the old one, so a failure leaves
-			// the previous (still valid) resources in place.
-			var surface = _devices.GraphicsDevice.CreateMipmapSurface(
-				new SizeInt32(w, h),
-				DirectXPixelFormat.B8G8R8A8UIntNormalized,
-				DirectXAlphaMode.Premultiplied);
+		private bool BlitLevel(int level)
+		{
+			if (_surface is null || _surfaceInterop is null || _mipTex is null) return false;
 
-			int texLevels = 1;
-			for (int m = Math.Max(w, h); m > 1; m >>= 1) texLevels++;
-			int levels = Math.Min((int)surface.LevelCount, texLevels);
-			if (levels < 1) levels = 1;
-
-			var levelSurfaces = new CompositionDrawingSurface?[levels];
-			var levelInterops = new ICompositionDrawingSurfaceInterop?[levels];
-			for (int i = 0; i < levels; i++)
+			int lw = Math.Max(1, _mipSize.Width >> level);
+			int lh = Math.Max(1, _mipSize.Height >> level);
+			if (lw != _lastSurfaceSize.Width || lh != _lastSurfaceSize.Height)
 			{
-				var ls = surface.GetDrawingSurfaceForLevel((uint)i);
-				levelSurfaces[i] = ls;
-				levelInterops[i] = ((object)ls).As<ICompositionDrawingSurfaceInterop>();
+				_surfaceInterop.Resize(new System.Drawing.Size(lw, lh));
+				_lastSurfaceSize = new SizeInt32(lw, lh);
 			}
 
+			if (!CopyIntoSurface(_surfaceInterop, _mipTex, (uint)level))
+				return false;
+			_lastLevelDrawn = level;
+			return true;
+		}
+
+		// The card changed size with no new frame to go with it: redraw from the last frame
+		// we kept, at the level that now fits.
+		private void ReblitIfLevelChanged()
+		{
+			if (!_mipEnabled || _mipTex is null || _paused) return;
+			try
+			{
+				int level = ChooseLevel();
+				if (level != _lastLevelDrawn)
+					BlitLevel(level);
+			}
+			catch (Exception ex) { Log.Info("CAPSESS", $"Re-blit after resize failed: {ex.Message}"); }
+		}
+
+		private void RebuildMipTexture(int w, int h)
+		{
 			var desc = new Texture2DDescription
 			{
 				Width = (uint)w,
@@ -668,45 +697,22 @@ namespace StageManager.Composition
 			var srv = _devices.D3DDevice.CreateShaderResourceView(tex);
 
 			DisposeMipResources();
-
-			_mipSurface = surface;
-			_mipLevelSurfaces = levelSurfaces;
-			_mipLevelInterops = levelInterops;
 			_mipTex = tex;
 			_mipSrv = srv;
 			_mipSize = new SizeInt32(w, h);
-
-			_surfaceBrush.Surface = surface;
-			_surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.MagLinearMinLinearMipLinear;
+			int levels = 1;
+			for (int m = Math.Max(w, h); m > 1; m >>= 1) levels++;
+			_mipLevels = levels;
+			_lastLevelDrawn = -1;
 		}
 
 		private void DisposeMipResources()
 		{
-			_mipLevelInterops = null;
-			if (_mipLevelSurfaces is not null)
-			{
-				foreach (var ls in _mipLevelSurfaces) DisposeQuietly(ls);
-				_mipLevelSurfaces = null;
-			}
-			DisposeQuietly(_mipSurface); _mipSurface = null;
 			DisposeQuietly(_mipSrv); _mipSrv = null;
 			DisposeQuietly(_mipTex); _mipTex = null;
 			_mipSize = default;
-		}
-
-		private void DisableMipmaps()
-		{
-			_mipEnabled = false;
-			try
-			{
-				if (_surfaceBrush is not null && _surface is not null)
-				{
-					_surfaceBrush.Surface = _surface;
-					_surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.Linear;
-				}
-			}
-			catch (Exception ex) { Log.Info("CAPSESS", $"Mipmap fallback: brush reset failed: {ex.Message}"); }
-			DisposeMipResources();
+			_mipLevels = 0;
+			_lastLevelDrawn = -1;
 		}
 
 		private void OnItemClosed(GraphicsCaptureItem sender, object args)
