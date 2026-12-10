@@ -391,6 +391,16 @@ namespace StageManager
 				var outgoingTile = FindSceneThumbnail(outgoingModel, outgoingModel.Windows.FirstOrDefault()?.Handle ?? IntPtr.Zero);
 				await SceneTransitionAnimator.WaitForAsync(
 					() => outgoingTile?.Session?.HasFrame ?? true, "outgoing tray tile");
+
+				// Start the icon strip moving to the rebuilt tray now, not after the cards go.
+				try
+				{
+					UpdateLayout();
+					AssignRowTilts();
+					var visibleNow = Scenes.Where(s => s.IsVisible).ToList();
+					_iconOverlay.UpdateIcons(visibleNow, s => GetSceneThumbnailScreenBounds(s), GetWorkAreaBounds());
+				}
+				catch (Exception ex) { Log.Info("TRANSITION", $"Early icon refresh failed: {ex.Message}"); }
 			}
 
 			if (sidebarSlot != Rect.Empty && incomingTarget != Rect.Empty)
@@ -402,7 +412,8 @@ namespace StageManager
 					GetWorkAreaBounds(),
 					sidebarSlot, incomingTarget, sceneModel, incomingTile,
 					outgoingSource, sidebarSlot, outgoingModel, outgoingHandle,
-						dpi, SidebarThumbCornerRadius, HideWhatTheCardsCover, ShowWhatTheCardsUncover);
+						dpi, SidebarThumbCornerRadius, HideWhatTheCardsCover, ShowWhatTheCardsUncover,
+					outgoingModel is null ? null : () => GetSceneThumbnailScreenBounds(outgoingModel));
 				Log.Frame("TRANSITION", "Animation completed");
 			}
 			else

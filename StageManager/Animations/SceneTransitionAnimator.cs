@@ -74,7 +74,8 @@ namespace StageManager.Animations
 			Rect incomingSource, Rect incomingTarget, SceneModel incomingScene, CompositionThumbnail? incomingTile,
 			Rect outgoingSource, Rect outgoingTarget, SceneModel? outgoingScene, IntPtr outgoingHandle,
 			Point dpi, double cornerRadius,
-			Action? onCardsReady = null, Func<Task>? onFlightLanded = null)
+			Action? onCardsReady = null, Func<Task>? onFlightLanded = null,
+			Func<Rect>? outgoingTileRect = null)
 		{
 			if (_isAnimating) return;
 			_isAnimating = true;
@@ -152,6 +153,13 @@ namespace StageManager.Animations
 				// compositor, which is the flash at the end of the switch.
 				await SignalFlightLanded();
 				Log.Frame("ANIM", "Landing callback returned, cards still up");
+
+				// The outgoing card landed on the slot the CLICKED tile had, but the outgoing
+				// window's own tile is elsewhere and has the size of ITS window. Dropping the
+				// card there is a visible jump in position and size, so glide it onto the real
+				// tile first.
+				if (outgoing is not null && outgoingTileRect is not null)
+					await SettleOutgoingAsync(outgoing, outgoingTarget, outgoingTileRect);
 			}
 			catch (Exception ex)
 			{
@@ -275,6 +283,59 @@ namespace StageManager.Animations
 			CompositionTarget.Rendering += handler;
 			return tcs.Task;
 		}
+
+		private const double SettleDurationMs = 150;
+
+		/// <summary>
+		/// Moves a landed card onto the rect of the real tile that replaces it. The tile rect is
+		/// re-read every frame: the tray is still sliding its tiles into place while this runs.
+		/// </summary>
+		private static Task SettleOutgoingAsync(IFlyingCard card, Rect from, Func<Rect> tileRect)
+		{
+			var first = tileRect();
+			if (first == Rect.Empty || NearlySame(from, first))
+				return Task.CompletedTask;
+
+			var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var easing = new PowerEase { EasingMode = EasingMode.EaseOut };
+			TimeSpan? start = null;
+			var last = first;
+			EventHandler? handler = null;
+
+			void Finish()
+			{
+				CompositionTarget.Rendering -= handler;
+				tcs.TrySetResult(true);
+			}
+
+			handler = (s, e) =>
+			{
+				try
+				{
+					var now = ((RenderingEventArgs)e).RenderingTime;
+					start ??= now;
+					double u = Math.Clamp((now - start.Value).TotalMilliseconds / SettleDurationMs, 0.0, 1.0);
+
+					var live = tileRect();
+					if (live != Rect.Empty) last = live;
+
+					card.Update(LerpRect(from, last, easing.Ease(u)), CompositionThumbnail.TrayTiltDegrees);
+					if (u >= 1.0) Finish();
+				}
+				catch (Exception ex)
+				{
+					Log.Info("ANIM", $"Settle tick failed, aborting: {ex.Message}");
+					Finish();
+				}
+			};
+
+			CompositionTarget.Rendering += handler;
+			return tcs.Task;
+		}
+
+		private static bool NearlySame(Rect a, Rect b) =>
+			Math.Abs(a.X - b.X) < 1 && Math.Abs(a.Y - b.Y) < 1 &&
+			Math.Abs(a.Width - b.Width) < 1 && Math.Abs(a.Height - b.Height) < 1;
 
 		[System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_overlay))]
 		private void EnsureOverlay(Rect bounds)
