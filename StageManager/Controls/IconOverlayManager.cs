@@ -129,8 +129,17 @@ namespace StageManager.Controls
                     var visualCenterX = p.FirstVisualCenterX + i * p.VisualStride + xOffset;
 
                     nextIconKeys.Add((scene.Id, i));
+                    // The card is sheared about its centre, so its bottom edge is a sloped line:
+                    // at the screen-side corner it sits higher or lower than at the centre. The
+                    // icons ride that corner, so follow the slope or they end up on the next card.
+                    var centerY = p.VisualCenterY;
+                    if (!filtered)
+                    {
+                        var slope = Math.Tan(SceneModel.EdgeTiltDegreesAt(bounds.Bottom - SceneBottomMargin) * Math.PI / 180.0);
+                        centerY -= slope * (visualCenterX - xOffset - (bounds.X + bounds.Width / 2));
+                    }
                     ApplyIconTarget(scene, i, window, processKey,
-                        visualCenterX, p.VisualCenterY, p.Scale, dim ? 0.45 : 1.0);
+                        visualCenterX, centerY, p.Scale, dim ? 0.45 : 1.0);
                     totalIcons++;
                 }
 
