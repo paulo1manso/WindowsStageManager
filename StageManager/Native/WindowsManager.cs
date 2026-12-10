@@ -31,6 +31,27 @@ namespace StageManager.Native
 		private IntPtr _currentProcessWindowHandle;
 		private int _currentProcessId;
 		private long _lastLeftButtonDown;
+		private long _lastTaskbarClick;
+
+		[System.Runtime.InteropServices.DllImport("user32.dll")]
+		private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+		/// <summary>
+		/// TickCount64 of the user's last left-button press or release over the Windows
+		/// taskbar (0 if never). Lets SceneManager tell "the user clicked a taskbar button"
+		/// apart from a system-initiated focus change when a parked window is activated.
+		/// </summary>
+		public long LastTaskbarClickTick => Interlocked.Read(ref _lastTaskbarClick);
+
+		private static bool IsTaskbarWindow(IntPtr hwnd)
+		{
+			if (hwnd == IntPtr.Zero)
+				return false;
+			var root = GetAncestor(hwnd, 2 /* GA_ROOT */);
+			var cls = DesktopShellClassifier.GetClassName(root != IntPtr.Zero ? root : hwnd);
+			return string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase)
+				|| string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
+		}
 		// Double-click handling to suppress scene toggle when user double-clicks a desktop item
 		private readonly int _doubleClickTime; // system double-click time in ms
 		private bool _desktopClickPending;
@@ -293,6 +314,18 @@ namespace StageManager.Native
 			return new WindowsDeferPosHandle(info);
 		}
 
+		private void NoteTaskbarClick()
+		{
+			try
+			{
+				Win32.GetCursorPos(out var pt);
+				var under = Win32.WindowFromPoint(new System.Drawing.Point(pt.X, pt.Y));
+				if (IsTaskbarWindow(under))
+					Interlocked.Exchange(ref _lastTaskbarClick, Environment.TickCount64);
+			}
+			catch { /* best effort: never break the hook chain */ }
+		}
+
 		private IntPtr MouseHook(int nCode, UIntPtr wParam, IntPtr lParam)
 		{
 			if (nCode == 0)
@@ -312,10 +345,12 @@ namespace StageManager.Native
 					}
 
 					_lastLeftButtonDown = Environment.TickCount64;
+					NoteTaskbarClick();
 				}
 				else if (msg == Win32.WM_LBUTTONUP)
 				{
 					HandleWindowMoveEnd();
+					NoteTaskbarClick();
 
 					// Detect click on desktop surface using window under cursor
 					Win32.GetCursorPos(out var cursorPt);

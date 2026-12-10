@@ -123,9 +123,19 @@ namespace StageManager.Model
 			if (sourceWidthDip <= 0 || sourceHeightDip <= 0)
 				return (0, 0);
 
-			double s = Math.Max(BaseCardScale, MinCardHeightDip / sourceHeightDip);
+			// The size option scales both the base ratio and the 96 DIP floor together.
+			double s = Math.Max(BaseCardScale, MinCardHeightDip / sourceHeightDip) * Services.SidebarLayout.CardSizeFactor;
 			double cardW = sourceWidthDip * s;
 			double cardH = sourceHeightDip * s;
+
+			// A card wider than the strip is cut off by the window edge. Shrink it to fit,
+			// keeping the aspect ratio.
+			if (cardW > Services.SidebarLayout.MaxCardWidthDip)
+			{
+				double fit = Services.SidebarLayout.MaxCardWidthDip / cardW;
+				cardW *= fit;
+				cardH *= fit;
+			}
 
 			// macOS anchors the card's perspective at its LEFT edge
 			// (y' = Y − u(Y − pivot)/d), so the mid-column height is

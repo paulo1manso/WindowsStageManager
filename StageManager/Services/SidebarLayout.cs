@@ -29,6 +29,30 @@ namespace StageManager.Services
 		/// </summary>
 		public static bool Flat3D { get; set; } = Settings.GetDisable3DEffect();
 
+		/// <summary>Card size choices offered in the tray menu, as multipliers of the default.</summary>
+		public static readonly double[] CardSizeFactors = { 0.8, 1.0, 1.25, 1.5 };
+		public static readonly string[] CardSizeNames = { "Small", "Medium", "Large", "Extra large" };
+
+		private static int _cardSizeStep = ClampStep(Settings.GetCardSizeStep());
+
+		/// <summary>Index into <see cref="CardSizeFactors"/>. Live: card sizes are re-read from here.</summary>
+		public static int CardSizeStep
+		{
+			get => _cardSizeStep;
+			set => _cardSizeStep = ClampStep(value);
+		}
+
+		public static double CardSizeFactor => CardSizeFactors[_cardSizeStep];
+
+		private static int ClampStep(int step) => step < 0 ? 0 : step >= CardSizeFactors.Length ? CardSizeFactors.Length - 1 : step;
+
+		/// <summary>
+		/// Widest a card may be. The strip is 240 DIP wide with <see cref="ListPadding"/> on the
+		/// screen side, so anything wider would be cut off by the window edge. Without this cap a
+		/// wide window, or a short one that the 96 DIP height floor scales up, lost its far end.
+		/// </summary>
+		public const double MaxCardWidthDip = 240.0 - 22.0 - 2.0;
+
 		/// <summary>
 		/// Multiplier for every card-edge angle. The tilt law and the DPs use "positive = right
 		/// end rises"; a card on the right edge is the horizontal mirror image of one on the

@@ -158,6 +158,63 @@ namespace StageManager
 			}
 		}
 
+		private int _listAlignment = Settings.GetListAlignment() is >= 0 and <= 2 ? Settings.GetListAlignment() : 1;
+
+		public string CardSizeMenuText
+			=> $"Thumbnail size: {SidebarLayout.CardSizeNames[SidebarLayout.CardSizeStep]} (click to change)";
+
+		public string ListAlignmentMenuText
+			=> $"Thumbnail position: {(_listAlignment == 0 ? "Top" : _listAlignment == 2 ? "Bottom" : "Center")} (click to change)";
+
+		private void MenuItem_CardSize_Click(object sender, RoutedEventArgs e)
+		{
+			SidebarLayout.CardSizeStep = (SidebarLayout.CardSizeStep + 1) % SidebarLayout.CardSizeFactors.Length;
+			Settings.SetCardSizeStep(SidebarLayout.CardSizeStep);
+			RaisePropertyChanged(nameof(CardSizeMenuText));
+
+			foreach (var scene in Scenes)
+				scene.UpdatePreviewSizes();
+			RefreshListLayout();
+		}
+
+		private void MenuItem_ListAlignment_Click(object sender, RoutedEventArgs e)
+		{
+			_listAlignment = (_listAlignment + 1) % 3;
+			Settings.SetListAlignment(_listAlignment);
+			RaisePropertyChanged(nameof(ListAlignmentMenuText));
+			ApplyListAlignment();
+		}
+
+		private void ApplyListAlignment()
+		{
+			listPanel.VerticalAlignment = _listAlignment switch
+			{
+				0 => VerticalAlignment.Top,
+				2 => VerticalAlignment.Bottom,
+				_ => VerticalAlignment.Center,
+			};
+			// A little air at the top; the bottom already has each tile's own 28 DIP margin.
+			listPanel.Margin = _listAlignment == 0 ? new Thickness(0, 24, 0, 0) : new Thickness(0);
+			RefreshListLayout();
+		}
+
+		// Tilt angles depend on each tile's height on screen and the icons sit on the tile
+		// bounds, so both are recomputed once the new layout has settled.
+		private void RefreshListLayout()
+		{
+			Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+			{
+				UpdateLayout();
+				AssignRowTilts();
+				try
+				{
+					var visible = Scenes.Where(s => s.IsVisible).ToList();
+					_iconOverlay.UpdateIcons(visible, s => GetSceneThumbnailScreenBounds(s), GetWorkAreaBounds());
+				}
+				catch (Exception ex) { Log.Info("LAYOUT", $"Icon refresh after layout change failed: {ex.Message}"); }
+			}));
+		}
+
 		public bool HideDesktopIcons
 		{
 			get => _hideDesktopIcons;
@@ -189,6 +246,8 @@ namespace StageManager
 
 			// Set DataContext AFTER setting is loaded
 			DataContext = this;
+
+			ApplyListAlignment();
 
 			_overlapCheckTimer = new Timer(OverlapCheck, null, 2500, TIMERINTERVAL_MILLISECONDS);
 
@@ -778,6 +837,83 @@ namespace StageManager
 
 			return model;
 		}
+
+		#region File drag hover (hover a miniature while dragging a file → its scene comes to the front)
+
+		// Same idea as hovering a taskbar button with a dragged file: the app is brought up
+		// so the file can be dropped on its real window.
+		private const long DragHoverActivateMs = 600;
+		private SceneModel? _dragHoverScene;
+		private long _dragHoverSince;
+		private bool _dragHoverFired;
+
+		private SceneModel? SceneUnderDragPoint(System.Windows.DragEventArgs e)
+		{
+			var pos = e.GetPosition(scenesControl);
+			DependencyObject? element = VisualTreeHelper.HitTest(scenesControl, pos)?.VisualHit;
+			while (element is not null)
+			{
+				if (element is FrameworkElement { DataContext: SceneModel m })
+					return m;
+				element = element.GetParentObject();
+			}
+			return null;
+		}
+
+		private void Window_DragOver(object sender, System.Windows.DragEventArgs e)
+		{
+			// A drag started from the sidebar itself (moving a window between scenes) is
+			// handled by the existing drag code; only react to external data such as files.
+			e.Effects = System.Windows.DragDropEffects.Link;
+			e.Handled = true;
+
+			if (IsSidebarDragging || (_dragDropManager?.IsDragging ?? false))
+				return;
+
+			var scene = SceneUnderDragPoint(e);
+			var now = Environment.TickCount64;
+
+			if (scene is null || !ReferenceEquals(scene, _dragHoverScene))
+			{
+				_dragHoverScene = scene;
+				_dragHoverSince = now;
+				_dragHoverFired = false;
+				return;
+			}
+
+			if (_dragHoverFired || now - _dragHoverSince < DragHoverActivateMs)
+				return;
+
+			_dragHoverFired = true;
+			if (SceneManager.IsCurrentScene(scene.Scene))
+				return;
+
+			Log.Info("DRAG", $"File hovered over '{scene.Title}' → activating scene");
+			if (_filterProcessKey != null)
+				ClearAppFilter();
+			AnimatedSwitchTo(scene.Scene).SafeFireAndForget();
+		}
+
+		private void Window_DragLeave(object sender, System.Windows.DragEventArgs e)
+		{
+			_dragHoverScene = null;
+			_dragHoverFired = false;
+			e.Handled = true;
+		}
+
+		private void Window_Drop(object sender, System.Windows.DragEventArgs e)
+		{
+			// Released on the miniature itself: bring its scene up right away. The data is not
+			// forwarded — the window is on stage now and the file can be dropped onto it.
+			var scene = SceneUnderDragPoint(e);
+			_dragHoverScene = null;
+			_dragHoverFired = false;
+			e.Handled = true;
+			if (scene is not null && !SceneManager.IsCurrentScene(scene.Scene))
+				AnimatedSwitchTo(scene.Scene).SafeFireAndForget();
+		}
+
+		#endregion
 
 		private bool IsPointInsideAnyVisibleScene(Point screenPoint)
 		{

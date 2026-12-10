@@ -63,6 +63,20 @@ namespace StageManager.Composition
 		private CompositionRoundedRectangleGeometry? _clipGeometry;
 		private SizeInt32 _lastFrameSize;
 		private SizeInt32 _lastSurfaceSize;
+
+		// Mipmapped path. Thumbnails are drawn at roughly 1/7 of the window size, and plain
+		// bilinear sampling of a 1920 px frame at that ratio skips most source pixels, which
+		// is the jagged, shimmering look. A mip chain lets the compositor sample a level close
+		// to the target size. Any failure drops back to the single-level surface above.
+		private bool _mipEnabled = true;
+		private CompositionMipmapSurface? _mipSurface;
+		private CompositionDrawingSurface?[]? _mipLevelSurfaces;
+		private ICompositionDrawingSurfaceInterop?[]? _mipLevelInterops;
+		private ID3D11Texture2D? _mipTex;
+		private ID3D11ShaderResourceView? _mipSrv;
+		private SizeInt32 _mipSize;
+		// Consecutive frames whose texture size disagreed with ContentSize.
+		private int _sizeMismatchStreak;
 		private volatile bool _disposed;
 		private volatile bool _paused;
 		// Flips once the first captured frame has actually been blitted into the surface.
@@ -113,11 +127,9 @@ namespace StageManager.Composition
 				}
 				_item.Closed += OnItemClosed;
 
-				// Seed the drawing surface at the item's known size when available
-				// so the first frame has a correctly-sized backbuffer.
-				var initialSize = (_item.Size.Width > 0 && _item.Size.Height > 0)
-					? new Windows.Foundation.Size(_item.Size.Width, _item.Size.Height)
-					: new Windows.Foundation.Size(1, 1);
+				// The single-level surface starts tiny: with mipmaps on it is never drawn into,
+				// and when it is needed (fallback) the first frame resizes it to fit.
+				var initialSize = new Windows.Foundation.Size(1, 1);
 
 				_surface = _devices.GraphicsDevice.CreateDrawingSurface(
 					initialSize,
@@ -467,72 +479,234 @@ namespace StageManager.Composition
 					catch (Exception ex)
 					{
 						Log.Info("CAPSESS", $"Recreate framepool failed for 0x{_hwnd:X}: {ex.Message}");
-						return;
 					}
-				}
 
-				if (_surface is null || _surfaceInterop is null) return;
-
-				if (contentSize.Width != _lastSurfaceSize.Width || contentSize.Height != _lastSurfaceSize.Height)
-				{
-					try
-					{
-						_surfaceInterop.Resize(new System.Drawing.Size(contentSize.Width, contentSize.Height));
-						_lastSurfaceSize = contentSize;
-					}
-					catch (Exception ex)
-					{
-						Log.Info("CAPSESS", $"Surface resize failed: {ex.Message}");
-						return;
-					}
-				}
-
-				var iidDxgi = s_iidDxgiSurface;
-				IntPtr pDxgiSurface;
-				System.Drawing.Point offset;
-				try
-				{
-					_surfaceInterop.BeginDraw(IntPtr.Zero, ref iidDxgi, out pDxgiSurface, out offset);
-				}
-				catch (Exception ex)
-				{
-					Log.Info("CAPSESS", $"BeginDraw failed: {ex.Message}");
+					// This frame came from the old pool: its texture still has the OLD size, so
+					// blitting it into a surface sized for the new content shows only part of
+					// the window (the cropped thumbnails). Wait for a frame from the new pool.
 					return;
 				}
 
 				try
 				{
-					// Vortice ComObject (IntPtr) ctor takes ownership of the
-					// already-AddRef'd pointer returned by BeginDraw, mirror
-					// of Direct3DInterop.GetTexture2DFromSurface.
-					using var dstSurface = new IDXGISurface(pDxgiSurface);
-					using var dstTex = dstSurface.QueryInterface<ID3D11Texture2D>();
 					using var srcTex = Direct3DInterop.GetTexture2DFromSurface(frame.Surface);
 
-					// Serialise immediate-context use across every CaptureSession
-					// in the process — the D3D11 immediate context is single-threaded
-					// and capture callbacks are free-threaded.
-					lock (D3DDeviceHolder.ContextLock)
+					int texW = (int)srcTex.Description.Width;
+					int texH = (int)srcTex.Description.Height;
+					int w = contentSize.Width, h = contentSize.Height;
+					if (texW != w || texH != h)
 					{
-						_devices.ImmediateContext.CopySubresourceRegion(
-							dstTex, 0,
-							(uint)offset.X, (uint)offset.Y, 0,
-							srcTex, 0,
-							null);
+						// Normally a transient state right after a resize. If it persists the
+						// texture is the truth; use its size rather than never drawing.
+						if (++_sizeMismatchStreak < 4) return;
+						w = texW; h = texH;
+					}
+					else
+					{
+						_sizeMismatchStreak = 0;
 					}
 
-					_hasFrame = true;
+					if (_mipEnabled && TryBlitMipmapped(srcTex, w, h))
+					{
+						_hasFrame = true;
+						return;
+					}
+
+					BlitLegacy(srcTex, w, h);
 				}
 				catch (Exception ex)
 				{
 					Log.Info("CAPSESS", $"Frame blit failed for 0x{_hwnd:X}: {ex.Message}");
 				}
-				finally
+			}
+		}
+
+		// Single-level path (original behaviour). Caller holds _frameLock.
+		private void BlitLegacy(ID3D11Texture2D srcTex, int w, int h)
+		{
+			if (_surface is null || _surfaceInterop is null) return;
+
+			if (w != _lastSurfaceSize.Width || h != _lastSurfaceSize.Height)
+			{
+				try
 				{
-					try { _surfaceInterop.EndDraw(); }
-					catch (Exception ex) { Log.Info("CAPSESS", $"EndDraw threw: {ex.Message}"); }
+					_surfaceInterop.Resize(new System.Drawing.Size(w, h));
+					_lastSurfaceSize = new SizeInt32(w, h);
+				}
+				catch (Exception ex)
+				{
+					Log.Info("CAPSESS", $"Surface resize failed: {ex.Message}");
+					return;
 				}
 			}
+
+			if (CopyIntoSurface(_surfaceInterop, srcTex, 0))
+				_hasFrame = true;
+		}
+
+		// BeginDraw → CopySubresourceRegion(src mip level) → EndDraw. The destination
+		// surface is always exactly the size of the source level, so no box is needed.
+		private bool CopyIntoSurface(ICompositionDrawingSurfaceInterop interop, ID3D11Texture2D srcTex, uint srcSubresource)
+		{
+			var iidDxgi = s_iidDxgiSurface;
+			IntPtr pDxgiSurface;
+			System.Drawing.Point offset;
+			try
+			{
+				interop.BeginDraw(IntPtr.Zero, ref iidDxgi, out pDxgiSurface, out offset);
+			}
+			catch (Exception ex)
+			{
+				Log.Info("CAPSESS", $"BeginDraw failed: {ex.Message}");
+				return false;
+			}
+
+			try
+			{
+				// Vortice ComObject (IntPtr) ctor takes ownership of the
+				// already-AddRef'd pointer returned by BeginDraw, mirror
+				// of Direct3DInterop.GetTexture2DFromSurface.
+				using var dstSurface = new IDXGISurface(pDxgiSurface);
+				using var dstTex = dstSurface.QueryInterface<ID3D11Texture2D>();
+
+				// Serialise immediate-context use across every CaptureSession
+				// in the process — the D3D11 immediate context is single-threaded
+				// and capture callbacks are free-threaded.
+				lock (D3DDeviceHolder.ContextLock)
+				{
+					_devices.ImmediateContext.CopySubresourceRegion(
+						dstTex, 0,
+						(uint)offset.X, (uint)offset.Y, 0,
+						srcTex, srcSubresource,
+						null);
+				}
+				return true;
+			}
+			catch (Exception ex)
+			{
+				Log.Info("CAPSESS", $"Frame blit failed for 0x{_hwnd:X}: {ex.Message}");
+				return false;
+			}
+			finally
+			{
+				try { interop.EndDraw(); }
+				catch (Exception ex) { Log.Info("CAPSESS", $"EndDraw threw: {ex.Message}"); }
+			}
+		}
+
+		// Mipmapped path. Caller holds _frameLock. Returns false to ask for the fallback.
+		private bool TryBlitMipmapped(ID3D11Texture2D srcTex, int w, int h)
+		{
+			try
+			{
+				if (_mipSurface is null || _mipSize.Width != w || _mipSize.Height != h)
+					RebuildMipResources(w, h);
+
+				lock (D3DDeviceHolder.ContextLock)
+				{
+					// Full frame into level 0 of our own mippable texture, then let the GPU
+					// build the remaining levels.
+					_devices.ImmediateContext.CopySubresourceRegion(_mipTex!, 0, 0, 0, 0, srcTex, 0, null);
+					_devices.ImmediateContext.GenerateMips(_mipSrv!);
+				}
+
+				var interops = _mipLevelInterops!;
+				for (int level = 0; level < interops.Length; level++)
+				{
+					if (!CopyIntoSurface(interops[level]!, _mipTex!, (uint)level))
+						return level > 0; // level 0 failing means nothing was drawn
+				}
+				return true;
+			}
+			catch (Exception ex)
+			{
+				Log.Info("CAPSESS", $"Mipmap path failed for 0x{_hwnd:X}, falling back to single level: {ex.GetType().Name}: {ex.Message}");
+				DisableMipmaps();
+				return false;
+			}
+		}
+
+		private void RebuildMipResources(int w, int h)
+		{
+			if (_surfaceBrush is null) throw new InvalidOperationException("brush not ready");
+
+			// Build the new chain completely before touching the old one, so a failure leaves
+			// the previous (still valid) resources in place.
+			var surface = _devices.GraphicsDevice.CreateMipmapSurface(
+				new Windows.Foundation.Size(w, h),
+				DirectXPixelFormat.B8G8R8A8UIntNormalized,
+				DirectXAlphaMode.Premultiplied);
+
+			int texLevels = 1;
+			for (int m = Math.Max(w, h); m > 1; m >>= 1) texLevels++;
+			int levels = Math.Min((int)surface.LevelCount, texLevels);
+			if (levels < 1) levels = 1;
+
+			var levelSurfaces = new CompositionDrawingSurface?[levels];
+			var levelInterops = new ICompositionDrawingSurfaceInterop?[levels];
+			for (int i = 0; i < levels; i++)
+			{
+				var ls = surface.GetDrawingSurfaceForLevel((uint)i);
+				levelSurfaces[i] = ls;
+				levelInterops[i] = ((object)ls).As<ICompositionDrawingSurfaceInterop>();
+			}
+
+			var desc = new Texture2DDescription
+			{
+				Width = (uint)w,
+				Height = (uint)h,
+				MipLevels = 0, // 0 = full chain
+				ArraySize = 1,
+				Format = Format.B8G8R8A8_UNorm,
+				SampleDescription = new SampleDescription(1, 0),
+				Usage = ResourceUsage.Default,
+				BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
+				CPUAccessFlags = CpuAccessFlags.None,
+				MiscFlags = ResourceOptionFlags.GenerateMips,
+			};
+			var tex = _devices.D3DDevice.CreateTexture2D(desc);
+			var srv = _devices.D3DDevice.CreateShaderResourceView(tex);
+
+			DisposeMipResources();
+
+			_mipSurface = surface;
+			_mipLevelSurfaces = levelSurfaces;
+			_mipLevelInterops = levelInterops;
+			_mipTex = tex;
+			_mipSrv = srv;
+			_mipSize = new SizeInt32(w, h);
+
+			_surfaceBrush.Surface = surface;
+			_surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.MagLinearMinLinearMipLinear;
+		}
+
+		private void DisposeMipResources()
+		{
+			_mipLevelInterops = null;
+			if (_mipLevelSurfaces is not null)
+			{
+				foreach (var ls in _mipLevelSurfaces) DisposeQuietly(ls);
+				_mipLevelSurfaces = null;
+			}
+			DisposeQuietly(_mipSurface); _mipSurface = null;
+			DisposeQuietly(_mipSrv); _mipSrv = null;
+			DisposeQuietly(_mipTex); _mipTex = null;
+			_mipSize = default;
+		}
+
+		private void DisableMipmaps()
+		{
+			_mipEnabled = false;
+			try
+			{
+				if (_surfaceBrush is not null && _surface is not null)
+				{
+					_surfaceBrush.Surface = _surface;
+					_surfaceBrush.BitmapInterpolationMode = CompositionBitmapInterpolationMode.Linear;
+				}
+			}
+			catch (Exception ex) { Log.Info("CAPSESS", $"Mipmap fallback: brush reset failed: {ex.Message}"); }
+			DisposeMipResources();
 		}
 
 		private void OnItemClosed(GraphicsCaptureItem sender, object args)
@@ -578,6 +752,7 @@ namespace StageManager.Composition
 					// null our refs first so any racing callback short-circuits.
 					// Each is individually wrapped: one visual already torn down
 					// under us must not abort the rest of the teardown.
+					DisposeMipResources();
 					DisposeQuietly(_spriteVisual); _spriteVisual = null;
 					DisposeQuietly(_surfaceBrush); _surfaceBrush = null;
 					DisposeQuietly(_clip); _clip = null;

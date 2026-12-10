@@ -213,6 +213,10 @@ namespace StageManager.Controls
             {
                 // Re-claim an icon that was mid-fadeout: cancel the removal, animate to new target.
                 live.Removing = false;
+                // The window may have published its real icon after the tile was created.
+                var currentIcon = window.Icon;
+                if (currentIcon != null && !ReferenceEquals(live.Image.Source, currentIcon))
+                    live.Image.Source = currentIcon;
                 AnimateDouble(live.Image, Canvas.LeftProperty, canvasLeft);
                 AnimateDouble(live.Image, Canvas.TopProperty, canvasTop);
                 AnimateScale(live.MorphScale, scale, MorphDuration);

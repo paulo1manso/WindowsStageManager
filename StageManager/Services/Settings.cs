@@ -38,6 +38,32 @@ namespace StageManager.Services
 			return key?.GetValue("SidebarOnRight") is int i && i != 0;
 		}
 
+		/// <summary>Index into SidebarLayout.CardSizeFactors (0 = smallest).</summary>
+		public static void SetCardSizeStep(int step)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("CardSizeStep", step, RegistryValueKind.DWord);
+		}
+
+		public static int GetCardSizeStep()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("CardSizeStep") is int i ? i : 1;
+		}
+
+		/// <summary>Vertical position of the miniature list: 0 = top, 1 = center, 2 = bottom.</summary>
+		public static void SetListAlignment(int alignment)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("ListAlignment", alignment, RegistryValueKind.DWord);
+		}
+
+		public static int GetListAlignment()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("ListAlignment") is int i ? i : 1;
+		}
+
 		/// <summary>Turns the 3D tilt of the sidebar cards off, leaving them flat.</summary>
 		public static void SetDisable3DEffect(bool disabled)
 		{

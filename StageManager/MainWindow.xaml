@@ -20,6 +20,11 @@
     Width="240"
     ShowActivated="False"
     Background="Transparent"
+    AllowDrop="True"
+    DragEnter="Window_DragOver"
+    DragOver="Window_DragOver"
+    DragLeave="Window_DragLeave"
+    Drop="Window_Drop"
     Name="thisWindow">
     <Window.Resources>
         <Style
@@ -125,6 +130,7 @@
         <conv:IndexToZIndexConverter x:Key="IndexToZIndexConverter" />
     </Window.Resources>
     <StackPanel
+        x:Name="listPanel"
         VerticalAlignment="Center">
         <ItemsControl
             Name="scenesControl"
@@ -224,6 +230,16 @@
                         Header="Disable 3D effect"
                         IsCheckable="True"
                         IsChecked="{Binding Disable3DEffect, Mode=TwoWay}" />
+                    <MenuItem
+                        Style="{StaticResource TrayMenuItemStyle}"
+                        Header="{Binding CardSizeMenuText}"
+                        StaysOpenOnClick="True"
+                        Click="MenuItem_CardSize_Click" />
+                    <MenuItem
+                        Style="{StaticResource TrayMenuItemStyle}"
+                        Header="{Binding ListAlignmentMenuText}"
+                        StaysOpenOnClick="True"
+                        Click="MenuItem_ListAlignment_Click" />
                     <Separator Style="{StaticResource TrayMenuSeparatorStyle}" />
                     <MenuItem
                         Style="{StaticResource TrayMenuItemStyle}"

@@ -375,8 +375,17 @@ namespace StageManager.Native
 			return $"[{Handle}][{Title}][{Class}][{ProcessName}]";
 		}
 
+		/// <summary>
+		/// True when the last <see cref="ExtractIcon"/> came from the window itself (its own
+		/// WM_GETICON / class icon, or the package logo of a UWP app) — the icon the taskbar
+		/// shows. False for the executable's icon, which is only a stand-in used while the
+		/// window has not published an icon yet.
+		/// </summary>
+		public bool LastIconFromWindow { get; private set; }
+
 		public Icon? ExtractIcon()
 		{
+			LastIconFromWindow = false;
 			var title = Title;
 			var cls = Class;
 			Log.Info("ICON", $"ExtractIcon start: '{title}' class='{cls}' hwnd=0x{_handle:X64} exe='{_processExecutable}'");
@@ -385,6 +394,7 @@ namespace StageManager.Native
 			if (uwpIcon != null)
 			{
 				Log.Info("ICON", $"  ← UWP inner path returned icon ({uwpIcon.Width}x{uwpIcon.Height}) for '{title}'");
+				LastIconFromWindow = true;
 				return uwpIcon;
 			}
 
@@ -392,6 +402,7 @@ namespace StageManager.Native
 			if (windowIcon != null)
 			{
 				Log.Info("ICON", $"  ← WM_GETICON/class path returned icon ({windowIcon.Width}x{windowIcon.Height}) for '{title}'");
+				LastIconFromWindow = true;
 				return windowIcon;
 			}
 

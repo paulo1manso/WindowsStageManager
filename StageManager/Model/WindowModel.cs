@@ -62,15 +62,35 @@ namespace StageManager.Model
 			return imageSource;
 		}
 
+		// The taskbar re-reads a window's icon whenever the app changes it, and many apps only
+		// publish theirs after the first paint. Reading it once at registration therefore
+		// froze the exe's fallback icon on tiles whose window icon arrived a moment later.
+		// While the icon is only a fallback it is re-read at a low rate, a few times.
+		private const int MaxIconRetries = 8;
+		private static readonly TimeSpan IconRetryInterval = TimeSpan.FromSeconds(2);
+		private bool _iconIsFallback;
+		private int _iconRetries;
+		private DateTime _lastIconAttempt = DateTime.MinValue;
+
 		public ImageSource? Icon
 		{
 			get
 			{
-				if (_iconSource != null)
+				if (_iconSource != null && !(_iconIsFallback && _iconRetries < MaxIconRetries
+					&& DateTime.UtcNow - _lastIconAttempt >= IconRetryInterval))
 					return _iconSource;
 
-				using var icon = ((WindowsWindow)Window).ExtractIcon();
-				return _iconSource = IconToImageSource(icon);
+				if (_iconSource != null)
+					_iconRetries++;
+				_lastIconAttempt = DateTime.UtcNow;
+
+				var win = (WindowsWindow)Window;
+				using var icon = win.ExtractIcon();
+				var fresh = IconToImageSource(icon);
+				_iconIsFallback = !win.LastIconFromWindow;
+				if (fresh != null)
+					_iconSource = fresh;
+				return _iconSource;
 			}
 		}
 

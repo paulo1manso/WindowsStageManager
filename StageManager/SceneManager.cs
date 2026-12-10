@@ -147,8 +147,13 @@ namespace StageManager
 
 			if (type == WindowUpdateType.Foreground)
 			{
+				// A taskbar click is the user's explicit request, so it is exempt from both
+				// the rapid-change filter and the parked-window guard below. Without this a
+				// taskbar button of a window in another scene (parked off-screen) did nothing.
+				bool fromTaskbar = Environment.TickCount64 - WindowsManager.LastTaskbarClickTick < 1500;
+
 				// Skip rapid focus changes to prevent scene switching loops
-				if (IsRapidFocusChange())
+				if (!fromTaskbar && IsRapidFocusChange())
 				{
 					Log.Window("FOCUS", "RAPID focus change, skipping", window);
 					return;
@@ -163,8 +168,25 @@ namespace StageManager
 				// hook callback, so they land after any flag we could raise has dropped.
 				if (OpacityWindowStrategy.TryGetOriginalPosition(window.Handle, out _, out _))
 				{
-					Log.Window("FOCUS", "Foreground on parked window, ignoring", window);
-					return;
+					if (!fromTaskbar)
+					{
+						Log.Window("FOCUS", "Foreground on parked window, ignoring", window);
+						return;
+					}
+
+					// User picked it from the taskbar: bring its scene on stage.
+					Log.Window("FOCUS", "Parked window activated from taskbar → switching scene", window);
+					ForgetUserMinimized(window);
+					_lastFocusedWindow = window;
+					var parkedScene = FindSceneForWindow(window);
+					if (parkedScene is not null)
+					{
+						if (AnimatedSwitch != null)
+							AnimatedSwitch(parkedScene).SafeFireAndForget();
+						else
+							SwitchTo(parkedScene).SafeFireAndForget();
+						return;
+					}
 				}
 
 				Log.Window("FOCUS", "Foreground change", window);
