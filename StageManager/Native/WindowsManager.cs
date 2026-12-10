@@ -32,7 +32,6 @@ namespace StageManager.Native
 		private int _currentProcessId;
 		private long _lastLeftButtonDown;
 		private long _lastTaskbarClick;
-		private long _lastDesktopFire;
 		private const int DesktopClickSettleMs = 80;
 		private const long DesktopClickMaxPressMs = 500;
 
@@ -383,18 +382,19 @@ namespace StageManager.Native
 							Task.Run(async () =>
 							{
 								await Task.Delay(DesktopClickSettleMs);
+
+								IntPtr target = IntPtr.Zero;
 								lock (_desktopClickLock)
 								{
-									var now = Environment.TickCount64;
-									if (_desktopClickPending
-										&& (now - _desktopClickTime) >= DesktopClickSettleMs
-										&& (now - _lastDesktopFire) >= _doubleClickTime)
-									{
-										_lastDesktopFire = now;
-										DesktopShortClick?.Invoke(this, _desktopClickHandle);
-									}
+									if (_desktopClickPending && (Environment.TickCount64 - _desktopClickTime) >= DesktopClickSettleMs)
+										target = _desktopClickHandle;
 									_desktopClickPending = false;
 								}
+
+								// Raised outside the lock: the handler talks to the desktop's own process,
+								// and the mouse hook must never queue up behind that.
+								if (target != IntPtr.Zero)
+									DesktopShortClick?.Invoke(this, target);
 							});
 						}
 					}
