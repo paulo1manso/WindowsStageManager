@@ -1903,7 +1903,7 @@ namespace StageManager
 
 		private void NavigateToProjectPage()
 		{
-			Process.Start(new ProcessStartInfo("https://github.com/awaescher/StageManager")
+			Process.Start(new ProcessStartInfo("https://github.com/paulo1manso/WindowsStageManager")
 			{
 				UseShellExecute = true
 			});
@@ -1941,7 +1941,7 @@ namespace StageManager
 		private UpdateInfo? _availableUpdate;
 		private double _downloadProgress;
 		private string? _downloadedPath;
-		private readonly string _currentVersionString = UpdateService.GetCurrentVersion().ToString();
+		private readonly string _currentVersionString = UpdateService.GetCurrentVersionString();
 
 		public string AppHeaderText => $"Stage Manager v{_currentVersionString}";
 

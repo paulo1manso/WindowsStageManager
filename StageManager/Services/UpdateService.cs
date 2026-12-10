@@ -17,7 +17,7 @@ namespace StageManager.Services
 	public sealed class UpdateService : IDisposable
 	{
 		private const string ReleasesUrl =
-			"https://api.github.com/repos/depoledna/StageManagerForWindows/releases/latest";
+			"https://api.github.com/repos/paulo1manso/WindowsStageManager/releases?per_page=15";
 
 		internal static readonly string StagingFolder = Path.Combine(
 			Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -47,31 +47,42 @@ namespace StageManager.Services
 				await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), cancellationToken: ct)
 				.ConfigureAwait(false);
 
-			var root = doc.RootElement;
-			var tagName = root.GetProperty("tag_name").GetString() ?? "";
-			var remoteVersion = ParseVersion(tagName);
-			var currentVersion = GetCurrentVersion();
-
-			if (remoteVersion <= currentVersion)
-				return null;
-
 			var archSuffix = GetCurrentArchitectureSuffix();
 			var assetName = $"StageManager-{archSuffix}.exe";
+			var current = ParseSemVer(GetCurrentVersionString());
 
-			var assets = root.GetProperty("assets");
-			foreach (var asset in assets.EnumerateArray())
+			// Newest release wins, pre-releases (beta) included. The list is not guaranteed to
+			// be ordered by version, so compare them all.
+			UpdateInfo? best = null;
+			SemVer? bestSemVer = null;
+			foreach (var release in doc.RootElement.EnumerateArray())
 			{
-				var name = asset.GetProperty("name").GetString() ?? "";
-				if (name.Equals(assetName, StringComparison.OrdinalIgnoreCase))
+				if (release.TryGetProperty("draft", out var draft) && draft.GetBoolean())
+					continue;
+
+				var tagName = release.GetProperty("tag_name").GetString() ?? "";
+				var semVer = ParseSemVer(tagName);
+				if (semVer.CompareTo(current) <= 0)
+					continue;
+				if (bestSemVer is not null && semVer.CompareTo(bestSemVer) <= 0)
+					continue;
+
+				foreach (var asset in release.GetProperty("assets").EnumerateArray())
 				{
+					var name = asset.GetProperty("name").GetString() ?? "";
+					if (!name.Equals(assetName, StringComparison.OrdinalIgnoreCase))
+						continue;
+
 					var downloadUrl = asset.GetProperty("browser_download_url").GetString() ?? "";
 					ValidateDownloadUrl(downloadUrl);
 					var size = asset.GetProperty("size").GetInt64();
-					return new UpdateInfo(tagName, remoteVersion, downloadUrl, size);
+					best = new UpdateInfo(tagName, semVer.Numeric, downloadUrl, size);
+					bestSemVer = semVer;
+					break;
 				}
 			}
 
-			return null;
+			return best;
 		}
 
 		/// <summary>
@@ -221,7 +232,8 @@ namespace StageManager.Services
 			}
 		}
 
-		internal static Version GetCurrentVersion()
+		/// <summary>The full version text, pre-release suffix included (e.g. "0.9.0-beta.1").</summary>
+		internal static string GetCurrentVersionString()
 		{
 			var infoVersion = Assembly.GetExecutingAssembly()
 				.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
@@ -231,15 +243,55 @@ namespace StageManager.Services
 			if (plusIndex >= 0)
 				infoVersion = infoVersion[..plusIndex];
 
-			return ParseVersion(infoVersion);
+			return infoVersion;
 		}
 
-		private static Version ParseVersion(string tagOrVersion)
+		internal static Version GetCurrentVersion() => ParseSemVer(GetCurrentVersionString()).Numeric;
+
+		/// <summary>
+		/// A version with an optional pre-release tag. System.Version cannot hold "-beta.1", which
+		/// made every tagged pre-release read as 0.0.0.
+		/// </summary>
+		private sealed record SemVer(Version Numeric, string[] Pre) : IComparable<SemVer>
 		{
-			var cleaned = tagOrVersion.TrimStart('v', 'V');
-			if (Version.TryParse(cleaned, out var version))
-				return version;
-			return new Version(0, 0, 0);
+			public int CompareTo(SemVer? other)
+			{
+				if (other is null) return 1;
+				int c = Numeric.CompareTo(other.Numeric);
+				if (c != 0) return c;
+
+				// A release outranks any pre-release of the same number.
+				if (Pre.Length == 0 && other.Pre.Length == 0) return 0;
+				if (Pre.Length == 0) return 1;
+				if (other.Pre.Length == 0) return -1;
+
+				for (int i = 0; i < Math.Min(Pre.Length, other.Pre.Length); i++)
+				{
+					bool aNum = int.TryParse(Pre[i], out var a);
+					bool bNum = int.TryParse(other.Pre[i], out var b);
+					int r = aNum && bNum ? a.CompareTo(b)
+						: aNum ? -1
+						: bNum ? 1
+						: string.CompareOrdinal(Pre[i], other.Pre[i]);
+					if (r != 0) return r;
+				}
+				return Pre.Length.CompareTo(other.Pre.Length);
+			}
+		}
+
+		private static SemVer ParseSemVer(string tagOrVersion)
+		{
+			var cleaned = tagOrVersion.Trim().TrimStart('v', 'V');
+			var plus = cleaned.IndexOf('+');
+			if (plus >= 0) cleaned = cleaned[..plus];
+
+			var dash = cleaned.IndexOf('-');
+			var core = dash >= 0 ? cleaned[..dash] : cleaned;
+			var pre = dash >= 0 ? cleaned[(dash + 1)..].Split('.', StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
+
+			if (!Version.TryParse(core, out var numeric))
+				numeric = new Version(0, 0, 0);
+			return new SemVer(numeric, pre);
 		}
 
 		private static string GetCurrentArchitectureSuffix()

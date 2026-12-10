@@ -168,14 +168,15 @@ namespace StageManager
 				// hook callback, so they land after any flag we could raise has dropped.
 				if (OpacityWindowStrategy.TryGetOriginalPosition(window.Handle, out _, out _))
 				{
-					if (!fromTaskbar)
+					if (!fromTaskbar && Environment.TickCount64 - System.Threading.Interlocked.Read(ref _lastStowTick) < StowGraceMs)
 					{
-						Log.Window("FOCUS", "Foreground on parked window, ignoring", window);
+						Log.Window("FOCUS", "Foreground on parked window right after a stow, ignoring", window);
 						return;
 					}
 
-					// User picked it from the taskbar: bring its scene on stage.
-					Log.Window("FOCUS", "Parked window activated from taskbar → switching scene", window);
+					// Picked from the taskbar, or raised by something else (a link opened in
+					// the browser): bring its scene on stage.
+					Log.Window("FOCUS", "Parked window activated → switching scene", window);
 					ForgetUserMinimized(window);
 					_lastFocusedWindow = window;
 					var parkedScene = FindSceneForWindow(window);
@@ -282,6 +283,7 @@ namespace StageManager
 			lock (_userMinimized)
 				_userMinimized.Add(window.Handle);
 
+			System.Threading.Interlocked.Exchange(ref _lastStowTick, Environment.TickCount64);
 			Log.Window("MINIMIZE", "User minimized", window);
 
 			var scene = FindSceneForWindow(window);
@@ -638,8 +640,17 @@ namespace StageManager
 			return false;
 		}
 
+		// TickCount64 of the last moment WE parked, stowed or minimized something. The OS hands
+		// the foreground to the next window in the z-chain after that, which may be a parked
+		// one; such an activation is ignored for a short while. Outside that window a parked
+		// window that takes the foreground was asked to (a link opened in the browser, an app
+		// raising itself) and its scene is brought to the stage.
+		private long _lastStowTick;
+		private const long StowGraceMs = 1500;
+
 		public async Task<bool> SwitchTo(Scene? scene)
 		{
+			System.Threading.Interlocked.Exchange(ref _lastStowTick, Environment.TickCount64);
 			if (object.Equals(scene, _current))
 			{
 				Log.Info("SWITCH", $"Already on scene '{scene?.Title}', skipping");
@@ -726,6 +737,7 @@ namespace StageManager
 					Log.Window("SWITCH", "Focus candidate", focusCandidate ?? scene.Windows.FirstOrDefault());
 				}
 
+				System.Threading.Interlocked.Exchange(ref _lastStowTick, Environment.TickCount64);
 				CurrentSceneSelectionChanged?.Invoke(this, new CurrentSceneSelectionChangedEventArgs(prior, _current));
 
 				if (scene is null)
