@@ -633,7 +633,7 @@ namespace StageManager.Composition
 			// Build the new chain completely before touching the old one, so a failure leaves
 			// the previous (still valid) resources in place.
 			var surface = _devices.GraphicsDevice.CreateMipmapSurface(
-				new Windows.Foundation.Size(w, h),
+				new SizeInt32(w, h),
 				DirectXPixelFormat.B8G8R8A8UIntNormalized,
 				DirectXAlphaMode.Premultiplied);
 
