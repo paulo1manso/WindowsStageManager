@@ -32,8 +32,6 @@ namespace StageManager.Native
 		private int _currentProcessId;
 		private long _lastLeftButtonDown;
 		private long _lastTaskbarClick;
-		private const int DesktopClickSettleMs = 80;
-		private const long DesktopClickMaxPressMs = 500;
 
 		[System.Runtime.InteropServices.DllImport("user32.dll")]
 		private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -361,11 +359,9 @@ namespace StageManager.Native
 					{
 						if (DesktopShellClassifier.IsDesktopShell(windowUnderCursor))
 						{
-							// Suppress false desktop clicks from drag-drop mouse-up landing on desktop behind sidebar,
-							// and presses held long enough to be a rubber-band selection rather than a click.
-							var sinceDown = Environment.TickCount64 - _lastLeftButtonDown;
-							if ((Environment.TickCount64 - _lastDragEnd) < 300 || sinceDown > DesktopClickMaxPressMs)
-							{ /* drag just ended or long press — skip desktop click */ }
+							// Suppress false desktop clicks from drag-drop mouse-up landing on desktop behind sidebar
+							if ((Environment.TickCount64 - _lastDragEnd) < 300)
+							{ /* drag just ended — skip desktop click */ }
 							else lock (_desktopClickLock)
 							{
 								_desktopClickPending = true;
@@ -373,28 +369,17 @@ namespace StageManager.Native
 								_desktopClickHandle = windowUnderCursor;
 							}
 
-							// Fire almost at once. It used to wait out the whole double-click interval
-							// (~500 ms) to tell a single click from a double one, which is the lag between
-							// clicking the desktop and the windows reacting. The short settle below only
-							// leaves time for the sidebar's own mouse-up handler to cancel a click that
-							// ends a drag; a second click inside the double-click interval is ignored
-							// instead, so a double-click still toggles once.
 							Task.Run(async () =>
 							{
-								await Task.Delay(DesktopClickSettleMs);
-
-								IntPtr target = IntPtr.Zero;
+								await Task.Delay(_doubleClickTime);
 								lock (_desktopClickLock)
 								{
-									if (_desktopClickPending && (Environment.TickCount64 - _desktopClickTime) >= DesktopClickSettleMs)
-										target = _desktopClickHandle;
+									if (_desktopClickPending && (Environment.TickCount64 - _desktopClickTime) >= _doubleClickTime)
+									{
+										DesktopShortClick?.Invoke(this, _desktopClickHandle);
+									}
 									_desktopClickPending = false;
 								}
-
-								// Raised outside the lock: the handler talks to the desktop's own process,
-								// and the mouse hook must never queue up behind that.
-								if (target != IntPtr.Zero)
-									DesktopShortClick?.Invoke(this, target);
 							});
 						}
 					}
