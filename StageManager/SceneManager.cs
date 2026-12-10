@@ -1,66 +1,4 @@
-﻿		// TickCount64 of the last desktop toggle actually performed. A second click this soon
-		// is the other half of a double-click and must not toggle back.
-		private long _lastDesktopToggle;
-		private const long DesktopToggleLockoutMs = 300;
-
-		private async void WindowsManager_DesktopShortClick(object? sender, IntPtr handle)
-		{
-			try
-			{
-				if (_suspend)
-				{
-					Log.Info("DESKTOP", "Click while a switch is running — ignoring");
-					return;
-				}
-
-				if (IsAppFilterActive?.Invoke() == true)
-				{
-					Log.Info("DESKTOP", "Click during app-filter — desktop toggle suppressed");
-					return;
-				}
-
-				if (Environment.TickCount64 - System.Threading.Interlocked.Read(ref _lastDesktopToggle) < DesktopToggleLockoutMs)
-					return;
-
-				// Only treat clicks on truly blank desktop areas as a toggle trigger. Explorer may
-				// clear the icon selection a moment after the button comes up; the click used to
-				// wait ~500 ms, which hid that. Give it a couple of short re-checks instead of
-				// mistaking a blank click for a click on an icon.
-				bool blank = IsBlankDesktopClick(handle);
-				for (int retry = 0; !blank && retry < 3; retry++)
-				{
-					await Task.Delay(60).ConfigureAwait(false);
-					if (_suspend) return;
-					blank = IsBlankDesktopClick(handle);
-				}
-
-				if (!blank)
-				{
-					Log.Info("DESKTOP", "Click on desktop icon, not blank area — ignoring", handle);
-					return;
-				}
-
-				System.Threading.Interlocked.Exchange(ref _lastDesktopToggle, Environment.TickCount64);
-
-				if (_current is null)
-				{
-					Log.Action($"Desktop click → restore last scene '{_lastScene?.Title}'");
-					if (_lastScene is object)
-						SwitchTo(_lastScene).SafeFireAndForget();
-				}
-				else
-				{
-					Log.Action($"Desktop click → show desktop (hiding '{_current?.Title}')");
-					SwitchTo(null).SafeFireAndForget();
-				}
-			}
-			catch (Exception ex)
-			{
-				Log.Info("DESKTOP", $"Desktop click handler failed: {ex.Message}");
-			}
-		}
-
-using AsyncAwaitBestPractices;
+﻿using AsyncAwaitBestPractices;
 using StageManager.Helpers;
 using StageManager.Model;
 using StageManager.Native;
@@ -435,34 +373,65 @@ namespace StageManager
 		// MainWindow.OnMousePressed).
 		public Func<bool>? IsAppFilterActive { get; set; }
 
-		private void WindowsManager_DesktopShortClick(object? sender, IntPtr handle)
+		// TickCount64 of the last desktop toggle actually performed. A second click this soon
+		// is the other half of a double-click and must not toggle back.
+		private long _lastDesktopToggle;
+		private const long DesktopToggleLockoutMs = 300;
+
+		private async void WindowsManager_DesktopShortClick(object? sender, IntPtr handle)
 		{
-			if (_suspend)
-				return;
+			try
+			{
+				if (_suspend)
+				{
+					Log.Info("DESKTOP", "Click while a switch is running — ignoring");
+					return;
+				}
 
-			if (IsAppFilterActive?.Invoke() == true)
-			{
-				Log.Info("DESKTOP", "Click during app-filter — desktop toggle suppressed");
-				return;
-			}
+				if (IsAppFilterActive?.Invoke() == true)
+				{
+					Log.Info("DESKTOP", "Click during app-filter — desktop toggle suppressed");
+					return;
+				}
 
-			// Only treat clicks on truly blank desktop areas as a toggle trigger
-			if (!IsBlankDesktopClick(handle))
-			{
-				Log.Info("DESKTOP", "Click on desktop icon, not blank area — ignoring", handle);
-				return;
-			}
+				if (Environment.TickCount64 - System.Threading.Interlocked.Read(ref _lastDesktopToggle) < DesktopToggleLockoutMs)
+					return;
 
-			if (_current is null)
-			{
-				Log.Action($"Desktop click → restore last scene '{_lastScene?.Title}'");
-				if (_lastScene is object)
-					SwitchTo(_lastScene).SafeFireAndForget();
+				// Only treat clicks on truly blank desktop areas as a toggle trigger. Explorer may
+				// clear the icon selection a moment after the button comes up; the click used to
+				// wait ~500 ms, which hid that. Give it a couple of short re-checks instead of
+				// mistaking a blank click for a click on an icon.
+				bool blank = IsBlankDesktopClick(handle);
+				for (int retry = 0; !blank && retry < 3; retry++)
+				{
+					await Task.Delay(60).ConfigureAwait(false);
+					if (_suspend) return;
+					blank = IsBlankDesktopClick(handle);
+				}
+
+				if (!blank)
+				{
+					Log.Info("DESKTOP", "Click on desktop icon, not blank area — ignoring", handle);
+					return;
+				}
+
+				System.Threading.Interlocked.Exchange(ref _lastDesktopToggle, Environment.TickCount64);
+
+				if (_current is null)
+				{
+					Log.Action($"Desktop click → restore last scene '{_lastScene?.Title}'");
+					if (_lastScene is object)
+						SwitchTo(_lastScene).SafeFireAndForget();
+				}
+				else
+				{
+					Log.Action($"Desktop click → show desktop (hiding '{_current?.Title}')");
+					SwitchTo(null).SafeFireAndForget();
+				}
 			}
-			else
+			catch (Exception ex)
 			{
-				Log.Action($"Desktop click → show desktop (hiding '{_current?.Title}')");
-				SwitchTo(null).SafeFireAndForget();
+				Log.Info("DESKTOP", $"Desktop click handler failed: {ex.Message}");
 			}
 		}
 
