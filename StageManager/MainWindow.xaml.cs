@@ -158,6 +158,22 @@ namespace StageManager
 			}
 		}
 
+		private bool _iconBackgrounds = SidebarLayout.IconBackgrounds;
+
+		public bool IconBackgrounds
+		{
+			get => _iconBackgrounds;
+			set
+			{
+				if (_iconBackgrounds == value) return;
+				_iconBackgrounds = value;
+				Settings.SetIconBackgrounds(value);
+				SidebarLayout.IconBackgrounds = value;
+				RaisePropertyChanged(nameof(IconBackgrounds));
+				RefreshListLayout();
+			}
+		}
+
 		private int _listAlignment = Settings.GetListAlignment() is >= 0 and <= 2 ? Settings.GetListAlignment() : 1;
 
 		public string CardSizeMenuText

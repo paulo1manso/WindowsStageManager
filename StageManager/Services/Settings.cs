@@ -64,6 +64,19 @@ namespace StageManager.Services
 			return key?.GetValue("ListAlignment") is int i ? i : 1;
 		}
 
+		/// <summary>Rounded, contrast-coloured backing behind app icons. On unless switched off.</summary>
+		public static void SetIconBackgrounds(bool on)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("IconBackgrounds", on ? 1 : 0, RegistryValueKind.DWord);
+		}
+
+		public static bool GetIconBackgrounds()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("IconBackgrounds") is not int i || i != 0;
+		}
+
 		/// <summary>Turns the 3D tilt of the sidebar cards off, leaving them flat.</summary>
 		public static void SetDisable3DEffect(bool disabled)
 		{

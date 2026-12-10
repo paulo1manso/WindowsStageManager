@@ -232,6 +232,11 @@
                         IsChecked="{Binding Disable3DEffect, Mode=TwoWay}" />
                     <MenuItem
                         Style="{StaticResource TrayMenuItemStyle}"
+                        Header="Icon backgrounds"
+                        IsCheckable="True"
+                        IsChecked="{Binding IconBackgrounds, Mode=TwoWay}" />
+                    <MenuItem
+                        Style="{StaticResource TrayMenuItemStyle}"
                         Header="{Binding CardSizeMenuText}"
                         StaysOpenOnClick="True"
                         Click="MenuItem_CardSize_Click" />

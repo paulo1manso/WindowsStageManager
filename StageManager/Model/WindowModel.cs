@@ -72,13 +72,23 @@ namespace StageManager.Model
 		private int _iconRetries;
 		private DateTime _lastIconAttempt = DateTime.MinValue;
 
+		private ImageSource? _badgedIcon;
+
+		private ImageSource? ResolveIcon()
+		{
+			if (_iconSource is null) return null;
+			if (!Services.SidebarLayout.IconBackgrounds || _iconSource is not BitmapSource bitmap)
+				return _iconSource;
+			return _badgedIcon ??= IconBadge.Apply(bitmap);
+		}
+
 		public ImageSource? Icon
 		{
 			get
 			{
 				if (_iconSource != null && !(_iconIsFallback && _iconRetries < MaxIconRetries
 					&& DateTime.UtcNow - _lastIconAttempt >= IconRetryInterval))
-					return _iconSource;
+					return ResolveIcon();
 
 				if (_iconSource != null)
 					_iconRetries++;
@@ -89,8 +99,11 @@ namespace StageManager.Model
 				var fresh = IconToImageSource(icon);
 				_iconIsFallback = !win.LastIconFromWindow;
 				if (fresh != null)
+				{
 					_iconSource = fresh;
-				return _iconSource;
+					_badgedIcon = null;
+				}
+				return ResolveIcon();
 			}
 		}
 

@@ -29,6 +29,9 @@ namespace StageManager.Services
 		/// </summary>
 		public static bool Flat3D { get; set; } = Settings.GetDisable3DEffect();
 
+		/// <summary>Whether app icons get a rounded contrast-coloured backing. Live.</summary>
+		public static bool IconBackgrounds { get; set; } = Settings.GetIconBackgrounds();
+
 		/// <summary>Card size choices offered in the tray menu, as multipliers of the default.</summary>
 		public static readonly double[] CardSizeFactors = { 0.8, 1.0, 1.25, 1.5 };
 		public static readonly string[] CardSizeNames = { "Small", "Medium", "Large", "Extra large" };
