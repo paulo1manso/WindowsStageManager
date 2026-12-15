@@ -567,17 +567,36 @@ namespace StageManager
 			if (_monitor is null || IsSecondary)
 				return;
 
-			try
+			// Release builds write no log, so a failure here would be invisible. Leave a note
+			// in the temp folder instead.
+			void Note(string text)
 			{
-				foreach (var monitor in MonitorInfo.All().Where(m => !m.IsPrimary))
+				try
+				{
+					System.IO.File.AppendAllText(
+						System.IO.Path.Combine(System.IO.Path.GetTempPath(), "StageManager-monitors.txt"),
+						$"{DateTime.Now:HH:mm:ss} {text}{Environment.NewLine}");
+				}
+				catch { }
+			}
+
+			var monitors = MonitorInfo.All();
+			Note($"{monitors.Count} monitor(s): " + string.Join("; ", monitors.Select(m => $"{m.DeviceName} {m.Bounds} primary={m.IsPrimary}")));
+
+			foreach (var monitor in monitors.Where(m => !m.IsPrimary))
+			{
+				try
 				{
 					Log.Info("STARTUP", $"Opening sidebar for monitor {monitor.DeviceName} {monitor.Bounds}");
-					new MainWindow(monitor).Show();
+					var window = new MainWindow(monitor);
+					window.Show();
+					Note($"Opened sidebar for {monitor.DeviceName}");
 				}
-			}
-			catch (Exception ex)
-			{
-				Log.Info("STARTUP", $"Could not open the other monitor sidebars: {ex.Message}");
+				catch (Exception ex)
+				{
+					Log.Info("STARTUP", $"Could not open the sidebar for {monitor.DeviceName}: {ex.Message}");
+					Note($"FAILED for {monitor.DeviceName}: {ex}");
+				}
 			}
 		}
 
@@ -821,7 +840,20 @@ namespace StageManager
 
 			// The primary sidebar is up and has claimed its monitor's windows: now the others.
 			if (_monitor is not null && !IsSecondary)
-				_ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(OpenOtherMonitorSidebars));
+			{
+				// A timer, not ApplicationIdle: the primary's animations and capture frames can keep
+				// the dispatcher busy so an idle-priority callback might never run.
+				var openTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal, Dispatcher)
+				{
+					Interval = TimeSpan.FromMilliseconds(1200)
+				};
+				openTimer.Tick += (_, _) =>
+				{
+					openTimer.Stop();
+					OpenOtherMonitorSidebars();
+				};
+				openTimer.Start();
+			}
 		}
 
 		private void AddInitialScenes()
