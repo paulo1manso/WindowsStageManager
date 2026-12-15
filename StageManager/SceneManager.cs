@@ -150,7 +150,11 @@ namespace StageManager
 				// A taskbar click is the user's explicit request, so it is exempt from both
 				// the rapid-change filter and the parked-window guard below. Without this a
 				// taskbar button of a window in another scene (parked off-screen) did nothing.
-				bool fromTaskbar = Environment.TickCount64 - WindowsManager.LastTaskbarClickTick < 1500;
+				// Alt+Tab / Win+Tab is just as explicit: the switcher hands the foreground to the
+				// picked window, which is often parked, and often right after a previous switch.
+				long nowTick = Environment.TickCount64;
+				bool fromTaskbar = nowTick - WindowsManager.LastTaskbarClickTick < 1500
+					|| nowTick - WindowsManager.LastAltTabTick < 1500;
 
 				// Skip rapid focus changes to prevent scene switching loops
 				if (!fromTaskbar && IsRapidFocusChange())

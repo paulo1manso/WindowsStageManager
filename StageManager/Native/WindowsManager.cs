@@ -32,6 +32,9 @@ namespace StageManager.Native
 		private int _currentProcessId;
 		private long _lastLeftButtonDown;
 		private long _lastTaskbarClick;
+		private long _lastAltTab;
+		private Win32.HookProc? _keyboardHook;
+		private IntPtr _keyboardHookHandle;
 
 		[System.Runtime.InteropServices.DllImport("user32.dll")]
 		private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -42,6 +45,56 @@ namespace StageManager.Native
 		/// apart from a system-initiated focus change when a parked window is activated.
 		/// </summary>
 		public long LastTaskbarClickTick => Interlocked.Read(ref _lastTaskbarClick);
+
+		/// <summary>
+		/// TickCount64 of the user's last Alt+Tab / Win+Tab activity (0 if never): the Tab press
+		/// while Alt or Win is held, and the release of Alt/Win that ends the switcher. The window
+		/// the switcher picks gets the foreground at that release, so SceneManager treats a focus
+		/// change shortly after this as an explicit request, like a taskbar click.
+		/// </summary>
+		public long LastAltTabTick => Interlocked.Read(ref _lastAltTab);
+
+		private const int WH_KEYBOARD_LL = 13;
+		private const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
+		private const int VK_TAB = 0x09, VK_MENU = 0x12, VK_LMENU = 0xA4, VK_RMENU = 0xA5, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
+		private const uint LLKHF_ALTDOWN = 0x20;
+		private const long AltTabSessionMs = 60000;
+
+		[System.Runtime.InteropServices.DllImport("user32.dll")]
+		private static extern short GetAsyncKeyState(int vKey);
+
+		private IntPtr KeyboardHook(int nCode, UIntPtr wParam, IntPtr lParam)
+		{
+			try
+			{
+				if (nCode == 0)
+				{
+					var msg = (uint)wParam;
+					int vk = System.Runtime.InteropServices.Marshal.ReadInt32(lParam, 0);
+					uint flags = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(lParam, 8);
+					long now = Environment.TickCount64;
+
+					if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && vk == VK_TAB)
+					{
+						bool altHeld = (flags & LLKHF_ALTDOWN) != 0;
+						bool winHeld = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+						if (altHeld || winHeld)
+							Interlocked.Exchange(ref _lastAltTab, now);
+					}
+					else if ((msg == WM_KEYUP || msg == WM_SYSKEYUP)
+						&& (vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN))
+					{
+						// Releasing Alt/Win closes the switcher and activates the picked window.
+						// Only count it when a Tab press started this switcher session.
+						if (now - Interlocked.Read(ref _lastAltTab) < AltTabSessionMs)
+							Interlocked.Exchange(ref _lastAltTab, now);
+					}
+				}
+			}
+			catch { /* best effort: never break the hook chain */ }
+
+			return Win32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+		}
 
 		private static bool IsTaskbarWindow(IntPtr hwnd)
 		{
@@ -136,12 +189,14 @@ namespace StageManager.Native
 			_winEventHooks.Add(Win32.SetWinEventHook(Win32.EVENT_CONSTANTS.EVENT_OBJECT_NAMECHANGE, Win32.EVENT_CONSTANTS.EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _hookDelegate, 0, 0, 0));
 
 			_mouseHook = MouseHook;
+			_keyboardHook = KeyboardHook;
 
 			var thread = new Thread(() =>
 			{
 				try
 				{
 					_mouseHookHandle = Win32.SetWindowsHookEx(Win32.WH_MOUSE_LL, _mouseHook, currentProcess.MainModule!.BaseAddress, 0);
+					_keyboardHookHandle = Win32.SetWindowsHookEx(WH_KEYBOARD_LL, _keyboardHook, currentProcess.MainModule!.BaseAddress, 0);
 					Application.Run();
 				}
 				catch (Exception ex)
@@ -175,6 +230,12 @@ namespace StageManager.Native
 			{
 				try { Win32.UnhookWindowsHookEx(_mouseHookHandle); } catch { /* best-effort during shutdown */ }
 				_mouseHookHandle = IntPtr.Zero;
+			}
+
+			if (_keyboardHookHandle != IntPtr.Zero)
+			{
+				try { Win32.UnhookWindowsHookEx(_keyboardHookHandle); } catch { /* best-effort during shutdown */ }
+				_keyboardHookHandle = IntPtr.Zero;
 			}
 
 			Application.Exit();
