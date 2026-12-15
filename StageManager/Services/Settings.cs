@@ -77,6 +77,22 @@ namespace StageManager.Services
 			return key?.GetValue("IconBackgrounds") is not int i || i != 0;
 		}
 
+		/// <summary>
+		/// With several monitors, switching scene on one monitor leaves the other monitors' windows
+		/// alone. On unless switched off.
+		/// </summary>
+		public static void SetMonitorAwareSwitching(bool on)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("MonitorAwareSwitching", on ? 1 : 0, RegistryValueKind.DWord);
+		}
+
+		public static bool GetMonitorAwareSwitching()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("MonitorAwareSwitching") is not int i || i != 0;
+		}
+
 		/// <summary>Turns the 3D tilt of the sidebar cards off, leaving them flat.</summary>
 		public static void SetDisable3DEffect(bool disabled)
 		{

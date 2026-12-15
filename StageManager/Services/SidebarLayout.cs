@@ -32,6 +32,15 @@ namespace StageManager.Services
 		/// <summary>Whether app icons get a rounded contrast-coloured backing. Live.</summary>
 		public static bool IconBackgrounds { get; set; } = Settings.GetIconBackgrounds();
 
+		/// <summary>
+		/// Whether a scene switch only touches the monitors the new scene lives on. Live. Only
+		/// meaningful with more than one monitor; see <see cref="MonitorAwareActive"/>.
+		/// </summary>
+		public static bool MonitorAwareSwitching { get; set; } = Settings.GetMonitorAwareSwitching();
+
+		/// <summary>True when per-monitor switching is on AND there is more than one monitor.</summary>
+		public static bool MonitorAwareActive => MonitorAwareSwitching && System.Windows.Forms.Screen.AllScreens.Length > 1;
+
 		/// <summary>Card size choices offered in the tray menu, as multipliers of the default.</summary>
 		public static readonly double[] CardSizeFactors = { 0.8, 1.0, 1.25, 1.5 };
 		public static readonly string[] CardSizeNames = { "Small", "Medium", "Large", "Extra large" };

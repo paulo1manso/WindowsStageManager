@@ -299,6 +299,17 @@ namespace StageManager
 			if (scene.Windows.Any(w => w.Handle != window.Handle && !w.IsMinimized))
 				return;
 
+			// Another monitor still has a scene on stage: showing the desktop would take it away
+			// too, so leave it be. The system hands the focus to the next window anyway.
+			if (SidebarLayout.MonitorAwareActive && GetSceneableWindows().Any(w =>
+					!w.IsMinimized && Win32.IsWindowVisible(w.Handle)
+					&& !OpacityWindowStrategy.TryGetOriginalPosition(w.Handle, out _, out _)
+					&& !scene.Windows.Any(sw => sw.Handle == w.Handle)))
+			{
+				Log.Action($"Last window of '{scene.Title}' minimized, but another monitor has windows on stage → keeping it");
+				return;
+			}
+
 			Log.Action($"Last window of '{scene.Title}' minimized → stow scene, show desktop");
 			SwitchTo(null).SafeFireAndForget();
 		}
@@ -413,6 +424,8 @@ namespace StageManager
 			Log.Window("EVENT", "WindowDestroyed", window);
 
 			OpacityWindowStrategy.CleanupWindow(window.Handle);
+			lock (_monitorCache)
+				_monitorCache.Remove(window.Handle);
 			ForgetZOrder(window.Handle);
 			ForgetUserMinimized(window);
 
@@ -674,9 +687,14 @@ namespace StageManager
 
 				// When switching to a scene, skip the foreground window (it gets focus handling separately).
 				// When switching to desktop (scene=null), hide ALL windows including the foreground.
+				// With several monitors only the monitors the new scene lives on are cleared: a
+				// scene showing on another monitor stays where it is.
+				var targetMonitors = TargetMonitors(scene);
+
 				var otherWindows = GetSceneableWindows()
 					.Except(scene?.Windows ?? Array.Empty<IWindow>())
 					.Where(w => scene is null || w.Handle != foregroundHandle)
+					.Where(w => targetMonitors is null || IsOnMonitors(w, targetMonitors))
 					.ToArray();
 
 				var prior = _current;
@@ -903,6 +921,98 @@ namespace StageManager
 			}
 		}
 
+		#region Monitors
+		// Last monitor a window was seen on while it was on a screen. A minimized window has no
+		// usable rect, so this is the only record of where it lives.
+		private readonly Dictionary<IntPtr, string> _monitorCache = new();
+
+		/// <summary>
+		/// Device name of the monitor a window belongs to, or null when that cannot be told.
+		/// A parked window is read from the rect it had on stage, not from where it is parked
+		/// (past the corner of the desktop, which maps to whichever monitor is nearest).
+		/// </summary>
+		private string? MonitorOf(IWindow window)
+		{
+			try
+			{
+				var handle = window.Handle;
+				System.Drawing.Rectangle? rect = null;
+
+				if (OpacityWindowStrategy.TryGetStageRect(handle, out var x, out var y, out var w, out var h))
+				{
+					rect = new System.Drawing.Rectangle(x, y, w, h);
+				}
+				else if (!Win32.IsIconic(handle))
+				{
+					var r = new Win32.Rect();
+					if (Win32.GetWindowRect(handle, ref r))
+						rect = new System.Drawing.Rectangle(r.Left, r.Top, Math.Max(1, r.Width), Math.Max(1, r.Height));
+				}
+
+				if (rect is System.Drawing.Rectangle found)
+				{
+					var name = System.Windows.Forms.Screen.FromRectangle(found).DeviceName;
+					lock (_monitorCache)
+						_monitorCache[handle] = name;
+					return name;
+				}
+
+				lock (_monitorCache)
+					return _monitorCache.TryGetValue(handle, out var cached) ? cached : null;
+			}
+			catch
+			{
+				return null;
+			}
+		}
+
+		private HashSet<string> MonitorsOf(IEnumerable<IWindow> windows)
+		{
+			var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var w in windows)
+			{
+				var m = MonitorOf(w);
+				if (m is not null)
+					set.Add(m);
+			}
+			return set;
+		}
+
+		// A window whose monitor is unknown counts as being on every monitor, which is what
+		// switching did before monitors were told apart.
+		private bool IsOnMonitors(IWindow window, HashSet<string> monitors)
+		{
+			var m = MonitorOf(window);
+			return m is null || monitors.Contains(m);
+		}
+
+		/// <summary>
+		/// The monitors a switch to <paramref name="scene"/> may touch, or null for all of them
+		/// (desktop view, a single monitor, the option switched off, or a scene whose monitor is
+		/// unknown).
+		/// </summary>
+		private HashSet<string>? TargetMonitors(Scene? scene)
+		{
+			if (scene is null || !SidebarLayout.MonitorAwareActive)
+				return null;
+
+			var monitors = MonitorsOf(scene.Windows);
+			return monitors.Count > 0 ? monitors : null;
+		}
+
+		/// <summary>
+		/// True when every window of the scene that is not minimized is already on a monitor,
+		/// not parked. With one scene per monitor on stage at once, a scene the user reaches by
+		/// clicking its window on the other monitor is in this state, and flying its card out of
+		/// the sidebar to a window that is already there would only be a flicker.
+		/// </summary>
+		public bool IsSceneOnStage(Scene scene)
+		{
+			var live = scene.Windows.Where(w => !w.IsMinimized).ToArray();
+			return live.Length > 0 && live.All(w => !OpacityWindowStrategy.TryGetOriginalPosition(w.Handle, out _, out _));
+		}
+		#endregion
+
 		private IEnumerable<IWindow> GetSceneableWindows() => WindowsManager.Windows.Where(w => !IsPersistentWindow(w) && w.CanLayout && !string.IsNullOrEmpty(w.ProcessFileName) && !string.IsNullOrEmpty(w.Title));
 
 		public IEnumerable<Scene> GetScenes()
@@ -1077,20 +1187,34 @@ namespace StageManager
 
 		public bool IsDesktopView => _current is null;
 
-		public IEnumerable<IWindow> GetCurrentWindows() => _current?.Windows ?? GetSceneableWindows();
+		/// <summary>
+		/// Windows on stage. When a switch to <paramref name="target"/> is being prepared, only
+		/// those that switch would take away: the ones on the monitors the target lives on.
+		/// </summary>
+		public IEnumerable<IWindow> GetCurrentWindows(Scene? target = null)
+		{
+			if (_current is null)
+				return GetSceneableWindows();
+
+			var monitors = TargetMonitors(target);
+			if (monitors is null)
+				return _current.Windows;
+
+			return _current.Windows.Where(w => IsOnMonitors(w, monitors)).ToArray();
+		}
 
 		/// <summary>
 		/// Instantly hides all windows in the current scene (alpha→0) without doing a full SwitchTo.
 		/// Used by the transition animation so the outgoing placeholder covers the real window.
 		/// </summary>
-		public void HideCurrentSceneWindows()
+		public void HideCurrentSceneWindows(Scene? target = null)
 		{
 			if (_current == null)
 			{
 				Log.Info("SWITCH", "Pre-hide: no current scene, nothing to hide");
 				return;
 			}
-			var windows = _current.Windows.ToArray();
+			var windows = GetCurrentWindows(target).ToArray();
 			Log.Info("SWITCH", $"Pre-hiding {windows.Length} windows in '{_current.Title}' for animation");
 
 			// The animated path parks the outgoing scene here, before SwitchTo runs, so this is

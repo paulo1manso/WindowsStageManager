@@ -174,6 +174,21 @@ namespace StageManager
 			}
 		}
 
+		private bool _monitorAwareSwitching = SidebarLayout.MonitorAwareSwitching;
+
+		public bool MonitorAwareSwitching
+		{
+			get => _monitorAwareSwitching;
+			set
+			{
+				if (_monitorAwareSwitching == value) return;
+				_monitorAwareSwitching = value;
+				Settings.SetMonitorAwareSwitching(value);
+				SidebarLayout.MonitorAwareSwitching = value;
+				RaisePropertyChanged(nameof(MonitorAwareSwitching));
+			}
+		}
+
 		private int _listAlignment = Settings.GetListAlignment() is >= 0 and <= 2 ? Settings.GetListAlignment() : 1;
 
 		public string CardSizeMenuText
@@ -317,6 +332,15 @@ namespace StageManager
 				return false;
 			}
 
+			// With several monitors a scene can already be showing on its own monitor, after
+			// another monitor took over the sidebar's "current" slot. Nothing to fly out of the
+			// sidebar then: just make it current.
+			if (scene is not null && SidebarLayout.MonitorAwareActive && SceneManager.IsSceneOnStage(scene))
+			{
+				Log.Info("TRANSITION", $"'{scene.Title}' is already on stage on its monitor, instant switch");
+				return await SceneManager.SwitchTo(scene);
+			}
+
 			// Cancel pending deferred icon refresh — scene-switch flips IsVisible on the
 			// destination, a late UpdateIcons would render an empty tile.
 			_filterIconGen++;
@@ -340,7 +364,7 @@ namespace StageManager
 			var outgoingModel = _removedCurrentScene;
 			var outgoingSource = Rect.Empty;
 			if (outgoingModel != null)
-				outgoingSource = GetCurrentSceneWindowBounds();
+				outgoingSource = GetCurrentSceneWindowBounds(scene);
 			Log.Info("TRANSITION", $"Outgoing: model={outgoingModel != null} source={outgoingSource}");
 
 			// Deliberately NOT run yet. Every step here takes real content off the screen,
@@ -353,7 +377,7 @@ namespace StageManager
 				if (outgoingSource != Rect.Empty)
 				{
 					Log.Info("TRANSITION", "Pre-hiding current scene windows");
-					SceneManager.HideCurrentSceneWindows();
+					SceneManager.HideCurrentSceneWindows(scene);
 				}
 
 				// The clicked tile is about to be hidden and the tray rebuilt around it, so no
@@ -1892,9 +1916,9 @@ namespace StageManager
 			return rect != Rect.Empty ? rect : GetWorkAreaBounds();
 		}
 
-		private Rect GetCurrentSceneWindowBounds()
+		private Rect GetCurrentSceneWindowBounds(Scene? target = null)
 		{
-			var window = SceneManager.GetCurrentWindows().FirstOrDefault(w => !w.IsMinimized);
+			var window = SceneManager.GetCurrentWindows(target).FirstOrDefault(w => !w.IsMinimized);
 			return WindowToLogicalRect(window);
 		}
 

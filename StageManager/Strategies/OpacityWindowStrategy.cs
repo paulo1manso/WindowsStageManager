@@ -46,6 +46,32 @@ namespace StageManager.Strategies
 		}
 
 		/// <summary>
+		/// The rect a parked window had on stage (position and size saved by Hide), in physical
+		/// pixels. False when the window is not parked.
+		/// </summary>
+		public static bool TryGetStageRect(IntPtr hWnd, out int x, out int y, out int w, out int h)
+		{
+			lock (_globalLock)
+			{
+				if (_originalPositions.TryGetValue(hWnd, out var pos))
+				{
+					x = pos.X; y = pos.Y;
+					if (_originalSizes.TryGetValue(hWnd, out var size))
+					{
+						w = Math.Max(1, size.W); h = Math.Max(1, size.H);
+					}
+					else
+					{
+						w = 1; h = 1;
+					}
+					return true;
+				}
+			}
+			x = y = 0; w = h = 0;
+			return false;
+		}
+
+		/// <summary>
 		/// Discards the saved position of a window that was repositioned while parked. Hide keeps
 		/// the first saved position so a second Hide cannot overwrite it with the off-screen point,
 		/// which also means a direct SetWindowPos behind the strategy's back (the sidebar drag moves
