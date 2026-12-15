@@ -93,6 +93,19 @@ namespace StageManager.Services
 			return key?.GetValue("MonitorAwareSwitching") is not int i || i != 0;
 		}
 
+		/// <summary>One sidebar per monitor, each with the windows of its own monitor. On unless switched off.</summary>
+		public static void SetSidebarPerMonitor(bool on)
+		{
+			using var key = Registry.CurrentUser.CreateSubKey(REG_KEY);
+			key?.SetValue("SidebarPerMonitor", on ? 1 : 0, RegistryValueKind.DWord);
+		}
+
+		public static bool GetSidebarPerMonitor()
+		{
+			using var key = Registry.CurrentUser.OpenSubKey(REG_KEY);
+			return key?.GetValue("SidebarPerMonitor") is not int i || i != 0;
+		}
+
 		/// <summary>Turns the 3D tilt of the sidebar cards off, leaving them flat.</summary>
 		public static void SetDisable3DEffect(bool disabled)
 		{

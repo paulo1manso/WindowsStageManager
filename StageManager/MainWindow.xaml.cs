@@ -51,7 +51,13 @@ namespace StageManager
 		// borrowed live drag ghost keeps the same rounded corners as the tray tile.
 		private const double SidebarThumbCornerRadius = 8.0;
 		private IntPtr _thisHandle;
-		private TaskPoolGlobalHook? _hook;
+		private bool _hookSubscribed;
+
+		// Null: the classic single sidebar, which behaves exactly as before. Set: this window
+		// is the sidebar of one monitor and only deals with that monitor's windows.
+		private readonly MonitorInfo? _monitor;
+		private bool IsSecondary => _monitor is not null && !_monitor.IsPrimary;
+		private static readonly List<MainWindow> _instances = new();
 		private volatile bool _trayMenuOpen;
 		private WindowMode _mode;
 		// One-shot: snap the next sidebar mode change instead of sliding. Set when a
@@ -155,6 +161,7 @@ namespace StageManager
 				foreach (var scene in Scenes)
 					scene.UpdatePreviewSizes();
 				AssignRowTilts();
+				SyncOtherSidebars();
 			}
 		}
 
@@ -171,6 +178,25 @@ namespace StageManager
 				SidebarLayout.IconBackgrounds = value;
 				RaisePropertyChanged(nameof(IconBackgrounds));
 				RefreshListLayout();
+				SyncOtherSidebars();
+			}
+		}
+
+		private bool _sidebarPerMonitor = SidebarLayout.SidebarPerMonitor;
+
+		/// <summary>
+		/// One sidebar on each monitor. Only stores the choice: the sidebar windows are made at
+		/// startup, so it applies on the next launch.
+		/// </summary>
+		public bool SidebarPerMonitor
+		{
+			get => _sidebarPerMonitor;
+			set
+			{
+				if (_sidebarPerMonitor == value) return;
+				_sidebarPerMonitor = value;
+				Settings.SetSidebarPerMonitor(value);
+				RaisePropertyChanged(nameof(SidebarPerMonitor));
 			}
 		}
 
@@ -206,6 +232,7 @@ namespace StageManager
 			foreach (var scene in Scenes)
 				scene.UpdatePreviewSizes();
 			RefreshListLayout();
+			SyncOtherSidebars();
 		}
 
 		private void MenuItem_ListAlignment_Click(object sender, RoutedEventArgs e)
@@ -214,6 +241,7 @@ namespace StageManager
 			Settings.SetListAlignment(_listAlignment);
 			RaisePropertyChanged(nameof(ListAlignmentMenuText));
 			ApplyListAlignment();
+			SyncOtherSidebars();
 		}
 
 		private void ApplyListAlignment()
@@ -264,7 +292,17 @@ namespace StageManager
 		}
 
 		public MainWindow()
+			: this(SidebarLayout.SidebarPerMonitor && System.Windows.Forms.Screen.AllScreens.Length > 1 ? MonitorInfo.Primary() : null)
 		{
+		}
+
+		/// <param name="monitor">The monitor this sidebar serves, or null for a single sidebar.</param>
+		internal MainWindow(MonitorInfo? monitor)
+		{
+			_monitor = monitor;
+			lock (_instances)
+				_instances.Add(this);
+
 			_sidebarDragGhost = new SidebarDragGhost(_sceneTransitionAnimator);
 			_debugZoneOverlay = new DebugZoneOverlay(_sceneTransitionAnimator);
 
@@ -274,6 +312,13 @@ namespace StageManager
 			_disable3DEffect = Settings.GetDisable3DEffect();
 
 			InitializeComponent();
+
+			// One tray icon for the whole app: the primary sidebar owns it.
+			if (IsSecondary)
+			{
+				try { trayIcon.Dispose(); }
+				catch (Exception ex) { Log.Info("STARTUP", $"Extra sidebar tray icon dispose failed: {ex.Message}"); }
+			}
 
 			// Set DataContext AFTER setting is loaded
 			DataContext = this;
@@ -471,6 +516,91 @@ namespace StageManager
 			}
 		}
 
+		#region Monitor geometry
+		// The primary sidebar keeps the literal numbers it always had (left edge 0, top 0, the
+		// primary work area). A sidebar of another monitor derives the same numbers from that
+		// monitor's rects. Window coordinates are DIPs, so physical pixels are divided by the
+		// window's scale.
+		private double MonitorScaleX
+		{
+			get { try { return System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX; } catch { return 1.0; } }
+		}
+
+		private double MonitorScaleY
+		{
+			get { try { return System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleY; } catch { return 1.0; } }
+		}
+
+		private double DockedLeftDip()
+		{
+			if (!IsSecondary) return SidebarLayout.DockedLeft(Width);
+			return SidebarLayout.IsRight
+				? _monitor!.WorkArea.Right / MonitorScaleX - Width
+				: _monitor!.Bounds.Left / MonitorScaleX;
+		}
+
+		private double ParkedLeftDip()
+		{
+			if (!IsSecondary) return SidebarLayout.ParkedLeft(Width);
+			return SidebarLayout.IsRight
+				? _monitor!.WorkArea.Right / MonitorScaleX
+				: _monitor!.Bounds.Left / MonitorScaleX - Width;
+		}
+
+		private double DockedTopDip() => IsSecondary ? _monitor!.WorkArea.Top / MonitorScaleY : 0.0;
+
+		// Physical-pixel edges for the mouse tests. Without a monitor: the old values.
+		private int MonitorLeftPx => _monitor?.Bounds.Left ?? 0;
+		private int ScreenRightPx => _monitor?.Bounds.Right ?? (int)SidebarLayout.ScreenRightPhysical();
+		private int WorkRightPx => _monitor?.WorkArea.Right ?? (int)SidebarLayout.WorkAreaRightPhysical();
+
+		/// <summary>Whether a window sits on this sidebar's monitor: true, false, or null when that cannot be told.</summary>
+		private bool? BelongsToThisMonitor(IntPtr handle)
+		{
+			var name = MonitorInfo.NameOfWindow(handle);
+			return name is null ? null : string.Equals(name, _monitor!.DeviceName, StringComparison.OrdinalIgnoreCase);
+		}
+
+		/// <summary>Opens the sidebar of every other monitor. Called once, by the primary sidebar.</summary>
+		private void OpenOtherMonitorSidebars()
+		{
+			if (_monitor is null || IsSecondary)
+				return;
+
+			try
+			{
+				foreach (var monitor in MonitorInfo.All().Where(m => !m.IsPrimary))
+				{
+					Log.Info("STARTUP", $"Opening sidebar for monitor {monitor.DeviceName} {monitor.Bounds}");
+					new MainWindow(monitor).Show();
+				}
+			}
+			catch (Exception ex)
+			{
+				Log.Info("STARTUP", $"Could not open the other monitor sidebars: {ex.Message}");
+			}
+		}
+
+		/// <summary>Layout options changed in one sidebar's tray menu: bring the other sidebars in line.</summary>
+		private void SyncOtherSidebars()
+		{
+			MainWindow[] others;
+			lock (_instances)
+				others = _instances.Where(w => !ReferenceEquals(w, this)).ToArray();
+
+			foreach (var other in others)
+				other.Dispatcher.BeginInvoke(new Action(other.ReloadLayoutOptions));
+		}
+
+		private void ReloadLayoutOptions()
+		{
+			_listAlignment = Settings.GetListAlignment() is >= 0 and <= 2 ? Settings.GetListAlignment() : 1;
+			foreach (var scene in Scenes)
+				scene.UpdatePreviewSizes();
+			ApplyListAlignment();
+		}
+		#endregion
+
 		protected override void OnInitialized(EventArgs e)
 		{
 			base.OnInitialized(e);
@@ -482,7 +612,9 @@ namespace StageManager
 			// follow window position regardless of opacity — Left=-Width keeps them culled by DWM
 			// during setup so the user only sees the final slide-in.
 			Opacity = 0;
-			Left = SidebarLayout.ParkedLeft(Width);
+			Left = ParkedLeftDip();
+			if (IsSecondary)
+				Top = DockedTopDip();
 
 			StartHook();
 		}
@@ -526,6 +658,22 @@ namespace StageManager
 
 			StopHook();
 
+			lock (_instances)
+				_instances.Remove(this);
+
+			// Closing the primary sidebar quits the app: take the other monitors' sidebars down too.
+			if (!IsSecondary)
+			{
+				MainWindow[] others;
+				lock (_instances)
+					others = _instances.ToArray();
+				foreach (var other in others)
+				{
+					try { other.Close(); }
+					catch (Exception ex) { Log.Info("SHUTDOWN", $"Closing an extra sidebar threw: {ex.Message}"); }
+				}
+			}
+
 			// Dispose the overlap check timer to stop background operations
 			_overlapCheckTimer?.Dispose();
 
@@ -549,7 +697,13 @@ namespace StageManager
 			Log.Info("STARTUP", "MainWindow content rendered, initializing...");
 
 			var windowsManager = new WindowsManager();
-			SceneManager = new SceneManager(windowsManager, HideDesktopIcons);
+			if (_monitor is not null)
+			{
+				windowsManager.WindowFilter = BelongsToThisMonitor;
+				windowsManager.AcceptUnknownMonitor = _monitor.IsPrimary;
+			}
+			SceneManager = new SceneManager(windowsManager, HideDesktopIcons, ownsDesktopIcons: !IsSecondary);
+			SceneManager.StageMonitor = _monitor;
 			SceneManager.IsAppFilterActive = () =>
 				_filterProcessKey != null
 				|| (DateTime.Now - _filterClearedAt) < _filterClearGrace;
@@ -579,6 +733,9 @@ namespace StageManager
 				w => AllScenes.OfType<SceneModel>().SelectMany(s => s.Windows).FirstOrDefault(wm => wm.Handle == w.Handle)?.Icon,
 				() => { _suppressNextModeSlide = true; SyncVisibilityByUpdatedTimeStamp(); },
 				SidebarThumbCornerRadius);
+			_dragDropManager.MonitorLeftPhysical = MonitorLeftPx;
+			if (_monitor is not null)
+				_dragDropManager.MonitorRightPhysical = _monitor.WorkArea.Right;
 			SceneManager.WindowsManager.WindowUpdated += OnWindowUpdatedForDrag;
 
 			AddInitialScenes();
@@ -613,6 +770,12 @@ namespace StageManager
 
 			var foreground = Win32.GetForegroundWindow();
 			var foregroundScene = SceneManager.FindSceneForWindow(foreground);
+
+			// The focused window is on one monitor only. The sidebar of another monitor starts
+			// from the scene of the topmost window of its own.
+			if (foregroundScene is null && IsSecondary)
+				foregroundScene = SceneManager.FindTopmostScene();
+
 			if (foregroundScene is object)
 				await SceneManager.SwitchTo(foregroundScene).ConfigureAwait(true);
 
@@ -641,7 +804,7 @@ namespace StageManager
 					var tl = c.TranslatePoint(new Point(0, 0), this);
 					// Window-relative → screen: the window is parked now but will dock at
 					// DockedLeft (0 on the left, so nothing changes there).
-					return new Rect(tl.X + SidebarLayout.DockedLeft(Width), tl.Y, c.ActualWidth, c.ActualHeight);
+					return new Rect(tl.X + DockedLeftDip(), tl.Y + DockedTopDip(), c.ActualWidth, c.ActualHeight);
 				}, GetWorkAreaBounds());
 
 				// Reveal: alpha→1 while still off-screen, then animate Left from -Width to 0 in
@@ -650,11 +813,15 @@ namespace StageManager
 				_iconOverlay.SlideIn(SidebarLayout.SlideOffset(Width), startupDuration, startupEasing);
 
 				var slideIn = new DoubleAnimationUsingKeyFrames { Duration = new Duration(startupDuration) };
-				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(SidebarLayout.ParkedLeft(Width), KeyTime.FromPercent(0)));
-				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(SidebarLayout.DockedLeft(Width), KeyTime.FromPercent(1.0), startupEasing));
+				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(ParkedLeftDip(), KeyTime.FromPercent(0)));
+				slideIn.KeyFrames.Add(new EasingDoubleKeyFrame(DockedLeftDip(), KeyTime.FromPercent(1.0), startupEasing));
 				slideIn.Completed += (_, _) => _startupSlideComplete = true;
 				BeginAnimation(LeftProperty, slideIn);
 			});
+
+			// The primary sidebar is up and has claimed its monitor's windows: now the others.
+			if (_monitor is not null && !IsSecondary)
+				_ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(OpenOtherMonitorSidebars));
 		}
 
 		private void AddInitialScenes()
@@ -752,9 +919,9 @@ namespace StageManager
 			// Stay parked off-screen until the startup slide-in animation finishes; otherwise this
 			// firing during the initial layout pass yanks the window back to Left=0 and leaks the
 			// pre-slide visual state (scenes appearing, active scene removal, icon flicker).
-			this.Left = _startupSlideComplete ? SidebarLayout.DockedLeft(Width) : SidebarLayout.ParkedLeft(Width);
-			this.Top = 0;
-			this.Height = area.Height;
+			this.Left = _startupSlideComplete ? DockedLeftDip() : ParkedLeftDip();
+			this.Top = DockedTopDip();
+			this.Height = IsSecondary ? _monitor!.WorkArea.Height / MonitorScaleY : area.Height;
 			RefreshIconOverlay();
 		}
 
@@ -868,8 +1035,8 @@ namespace StageManager
 				// "Released outside the sidebar" is toward the stage: past its inner edge, which
 				// is its right edge on the left side and its left edge on the right side.
 				var releasedOutside = SidebarLayout.IsRight
-					? e.Data.X < SidebarLayout.WorkAreaRightPhysical() - sidebarRightPhysical
-					: e.Data.X > sidebarRightPhysical;
+					? e.Data.X < WorkRightPx - sidebarRightPhysical
+					: e.Data.X > MonitorLeftPx + sidebarRightPhysical;
 				if (!IsSidebarDragging && releasedOutside && _mouseDownScene is object)
 				{
 					Log.Info("DRAG", $"Pulled window from scene '{_mouseDownScene.Title}' (mouseX={e.Data.X}, sidebarWidthPhysical={sidebarRightPhysical}, right={SidebarLayout.IsRight})");
@@ -1617,7 +1784,7 @@ namespace StageManager
 
 		private void ApplyWindowMode()
 		{
-			var newLeft = Mode == StageManager.WindowMode.OffScreen ? SidebarLayout.ParkedLeft(Width) : SidebarLayout.DockedLeft(Width);
+			var newLeft = Mode == StageManager.WindowMode.OffScreen ? ParkedLeftDip() : DockedLeftDip();
 			if (Left == newLeft)
 				return;
 
@@ -1655,13 +1822,13 @@ namespace StageManager
 			{
 				// Snap to final position, force layout, position icons at correct coords, then animate
 				BeginAnimation(LeftProperty, null);
-				Left = SidebarLayout.DockedLeft(Width);
+				Left = DockedLeftDip();
 				UpdateLayout();
 				_iconOverlay.Enabled = true;
 				var visible = Scenes.Where(s => s.IsVisible).ToList();
 				_iconOverlay.UpdateIcons(visible, s => GetSceneThumbnailScreenBounds(s), GetWorkAreaBounds());
 				_iconOverlay.SlideIn(SidebarLayout.SlideOffset(Width), duration, easingFunction);
-				Left = SidebarLayout.ParkedLeft(Width);
+				Left = ParkedLeftDip();
 				// MainWindow's Topmost flip in the Mode setter pushed the
 				// sidebar above the icon overlay in the topmost z-stack.
 				// Re-assert overlay HWND_TOPMOST so icons render on top.
@@ -1685,29 +1852,24 @@ namespace StageManager
 
 		private void StartHook()
 		{
-			_hook = new TaskPoolGlobalHook();
+			if (_hookSubscribed) return;
+			_hookSubscribed = true;
 
-			_hook.MousePressed += OnMousePressed;
-			_hook.MouseReleased += OnMouseReleased;
-			_hook.MouseMoved += _hook_MouseMoved;
-
-			Task.Run(_hook.Run);
+			SharedMouseHook.MousePressed += OnMousePressed;
+			SharedMouseHook.MouseReleased += OnMouseReleased;
+			SharedMouseHook.MouseMoved += _hook_MouseMoved;
+			SharedMouseHook.Acquire();
 		}
 
 		private void StopHook()
 		{
-			if (_hook is null) return;
-			_hook.MousePressed -= OnMousePressed;
-			_hook.MouseReleased -= OnMouseReleased;
-			_hook.MouseMoved -= _hook_MouseMoved;
+			if (!_hookSubscribed) return;
+			_hookSubscribed = false;
 
-			try
-			{
-				_hook.Dispose();
-			}
-			catch (HookException)
-			{
-			}
+			SharedMouseHook.MousePressed -= OnMousePressed;
+			SharedMouseHook.MouseReleased -= OnMouseReleased;
+			SharedMouseHook.MouseMoved -= _hook_MouseMoved;
+			SharedMouseHook.Release();
 		}
 
 		private void _hook_MouseMoved(object? sender, MouseHookEventArgs e)
@@ -1716,8 +1878,15 @@ namespace StageManager
 
 			// 44 px strip at the screen border the sidebar is docked to.
 			var atDockEdge = SidebarLayout.IsRight
-				? e.Data.X >= SidebarLayout.ScreenRightPhysical() - 44
-				: e.Data.X <= 44;
+				? e.Data.X >= ScreenRightPx - 44
+				: e.Data.X <= MonitorLeftPx + 44;
+			if (_monitor is not null)
+			{
+				// The edge strip of this monitor only: not the same X on another monitor.
+				atDockEdge = atDockEdge
+					&& e.Data.X >= _monitor.Bounds.Left && e.Data.X < _monitor.Bounds.Right
+					&& e.Data.Y >= _monitor.Bounds.Top && e.Data.Y < _monitor.Bounds.Bottom;
+			}
 			if (Mode == WindowMode.OffScreen && atDockEdge)
 			{
 				Dispatcher.Invoke(() => Mode = WindowMode.Flyover);
@@ -1765,19 +1934,19 @@ namespace StageManager
 			// Physical pixels throughout on the right: window rects and mouse-hook X are both
 			// physical, so the sidebar's DIP width is scaled before comparing. The left side
 			// keeps its original comparison untouched.
-			var rightEdge = SidebarLayout.IsRight ? SidebarLayout.WorkAreaRightPhysical() : 0.0;
+			var rightEdge = SidebarLayout.IsRight ? (double)WorkRightPx : 0.0;
 			var sidebarPhysical = _lastWidth * _lastDpiX;
 
 			bool doesOverlap(IWindowLocation loc) => loc.State == Native.Window.WindowState.Maximized || (loc.State == Native.Window.WindowState.Normal &&
 				(SidebarLayout.IsRight
 					? loc.X + loc.Width > rightEdge - sidebarPhysical * STOW_OVERLAP_FRACTION
-					: loc.X < _lastWidth * STOW_OVERLAP_FRACTION));
+					: loc.X < MonitorLeftPx + _lastWidth * STOW_OVERLAP_FRACTION));
 
 			var anyOverlappingWindows = windows.Any(w => doesOverlap(w.Location));
 
 			var containsMouse = SidebarLayout.IsRight
 				? Interlocked.Read(ref _mouseX) >= rightEdge - sidebarPhysical
-				: Interlocked.Read(ref _mouseX) <= _lastWidth;
+				: Interlocked.Read(ref _mouseX) >= MonitorLeftPx && Interlocked.Read(ref _mouseX) <= MonitorLeftPx + _lastWidth;
 			var setMode = Mode == WindowMode.OnScreen && !containsMouse
 							|| Mode == WindowMode.OffScreen
 							|| (Mode == WindowMode.Flyover && !containsMouse);

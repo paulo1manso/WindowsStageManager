@@ -33,6 +33,12 @@ namespace StageManager.Services
 		public static bool IconBackgrounds { get; set; } = Settings.GetIconBackgrounds();
 
 		/// <summary>
+		/// True when each monitor gets a sidebar of its own. Read once at startup: the windows
+		/// are created then, so the tray toggle only stores the choice.
+		/// </summary>
+		public static readonly bool SidebarPerMonitor = Settings.GetSidebarPerMonitor();
+
+		/// <summary>
 		/// Whether a scene switch only touches the monitors the new scene lives on. Live. Only
 		/// meaningful with more than one monitor; see <see cref="MonitorAwareActive"/>.
 		/// </summary>

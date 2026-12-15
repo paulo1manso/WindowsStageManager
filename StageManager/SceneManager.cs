@@ -77,15 +77,20 @@ namespace StageManager
 			 title.IndexOf("compact", StringComparison.OrdinalIgnoreCase) >=0;
 		}
 
-		public SceneManager(WindowsManager windowsManager, bool hideDesktopIcons = true)
+		/// <param name="ownsDesktopIcons">
+		/// False for the managers of the extra monitors: the desktop icons belong to the primary
+		/// one, and a second manager restoring them at startup would undo its hiding.
+		/// </param>
+		public SceneManager(WindowsManager windowsManager, bool hideDesktopIcons = true, bool ownsDesktopIcons = true)
 		{
 			WindowsManager = windowsManager ?? throw new ArgumentNullException(nameof(windowsManager));
 			_desktop = new Desktop();
-			_hideDesktopIcons = hideDesktopIcons;
+			_hideDesktopIcons = hideDesktopIcons && ownsDesktopIcons;
 
 			// Ensure icons exist (shell-level) so the SysListView32 is available for alpha fading.
 			// If previous session crashed, icons may have been toggled off — restore them.
-			_desktop.EnsureIconsExist();
+			if (ownsDesktopIcons)
+				_desktop.EnsureIconsExist();
 
 			if (_hideDesktopIcons)
 				_desktop.HideIcons(animate: false);
@@ -388,6 +393,12 @@ namespace StageManager
 		// MainWindow.OnMousePressed).
 		public Func<bool>? IsAppFilterActive { get; set; }
 
+		/// <summary>
+		/// The monitor this manager serves, when there is one manager per monitor. A click on
+		/// the desktop of another monitor is that monitor's business.
+		/// </summary>
+		public MonitorInfo? StageMonitor { get; set; }
+
 		private void WindowsManager_DesktopShortClick(object? sender, IntPtr handle)
 		{
 			if (_suspend)
@@ -397,6 +408,13 @@ namespace StageManager
 			{
 				Log.Info("DESKTOP", "Click during app-filter — desktop toggle suppressed");
 				return;
+			}
+
+			if (StageMonitor is not null)
+			{
+				var cursor = System.Windows.Forms.Cursor.Position;
+				if (!StageMonitor.Contains(cursor.X, cursor.Y))
+					return;
 			}
 
 			// Only treat clicks on truly blank desktop areas as a toggle trigger
@@ -933,37 +951,17 @@ namespace StageManager
 		/// </summary>
 		private string? MonitorOf(IWindow window)
 		{
-			try
+			var handle = window.Handle;
+			var name = MonitorInfo.NameOfWindow(handle);
+			if (name is not null)
 			{
-				var handle = window.Handle;
-				System.Drawing.Rectangle? rect = null;
-
-				if (OpacityWindowStrategy.TryGetStageRect(handle, out var x, out var y, out var w, out var h))
-				{
-					rect = new System.Drawing.Rectangle(x, y, w, h);
-				}
-				else if (!Win32.IsIconic(handle))
-				{
-					var r = new Win32.Rect();
-					if (Win32.GetWindowRect(handle, ref r))
-						rect = new System.Drawing.Rectangle(r.Left, r.Top, Math.Max(1, r.Width), Math.Max(1, r.Height));
-				}
-
-				if (rect is System.Drawing.Rectangle found)
-				{
-					var name = System.Windows.Forms.Screen.FromRectangle(found).DeviceName;
-					lock (_monitorCache)
-						_monitorCache[handle] = name;
-					return name;
-				}
-
 				lock (_monitorCache)
-					return _monitorCache.TryGetValue(handle, out var cached) ? cached : null;
+					_monitorCache[handle] = name;
+				return name;
 			}
-			catch
-			{
-				return null;
-			}
+
+			lock (_monitorCache)
+				return _monitorCache.TryGetValue(handle, out var cached) ? cached : null;
 		}
 
 		private HashSet<string> MonitorsOf(IEnumerable<IWindow> windows)
@@ -1006,6 +1004,18 @@ namespace StageManager
 		/// clicking its window on the other monitor is in this state, and flying its card out of
 		/// the sidebar to a window that is already there would only be a flicker.
 		/// </summary>
+		/// <summary>The scene of the topmost visible window this manager tracks, if any.</summary>
+		public Scene? FindTopmostScene()
+		{
+			for (var h = Win32.GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = Win32.GetWindow(h, Win32.GW.GW_HWNDNEXT))
+			{
+				var scene = FindSceneForWindow(h);
+				if (scene is not null && scene.Windows.Any(w => w.Handle == h && !w.IsMinimized))
+					return scene;
+			}
+			return null;
+		}
+
 		public bool IsSceneOnStage(Scene scene)
 		{
 			var live = scene.Windows.Where(w => !w.IsMinimized).ToArray();

@@ -119,6 +119,12 @@ namespace StageManager.Animations
 			_cornerRadius = cornerRadius;
 		}
 
+		/// <summary>Left edge of the monitor the sidebar is on, in physical pixels (0 on a single monitor).</summary>
+		public int MonitorLeftPhysical { get; set; }
+
+		/// <summary>Right edge of that monitor's work area, in physical pixels; int.MinValue to use the primary monitor's.</summary>
+		public int MonitorRightPhysical { get; set; } = int.MinValue;
+
 		public void OnWindowMoveStart(IWindow window)
 		{
 			if (State != DragState.None) return;
@@ -142,12 +148,13 @@ namespace StageManager.Animations
 			var bufferWidthPhysical = BufferWidthLogical * _dragDpi.X;
 			if (SidebarOnRight)
 			{
-				_sidebarEdgePhysical = Services.SidebarLayout.WorkAreaRightPhysical() - sidebarWidthPhysical;
+				var rightEdge = MonitorRightPhysical != int.MinValue ? MonitorRightPhysical : Services.SidebarLayout.WorkAreaRightPhysical();
+				_sidebarEdgePhysical = rightEdge - sidebarWidthPhysical;
 				_bufferEdgePhysical = _sidebarEdgePhysical - bufferWidthPhysical;
 			}
 			else
 			{
-				_sidebarEdgePhysical = sidebarWidthPhysical;
+				_sidebarEdgePhysical = MonitorLeftPhysical + sidebarWidthPhysical;
 				_bufferEdgePhysical = _sidebarEdgePhysical + bufferWidthPhysical;
 			}
 

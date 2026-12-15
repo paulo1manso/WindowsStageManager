@@ -54,6 +54,62 @@ namespace StageManager.Native
 		/// </summary>
 		public long LastAltTabTick => Interlocked.Read(ref _lastAltTab);
 
+		/// <summary>
+		/// When set, this manager only tracks the windows on its monitor. The test answers true
+		/// (on this monitor), false (on another) or null (cannot be told: a minimized window has
+		/// no usable rect). A window dragged to another monitor stops passing it, is dropped here
+		/// and picked up by the manager of the monitor it landed on.
+		/// </summary>
+		public Func<IntPtr, bool?>? WindowFilter { get; set; }
+
+		/// <summary>Whether this manager takes a window whose monitor is unknown. One manager says yes: the primary.</summary>
+		public bool AcceptUnknownMonitor { get; set; }
+
+		private bool PassesFilter(IntPtr handle)
+		{
+			var test = WindowFilter;
+			if (test is null)
+				return true;
+
+			return test(handle) ?? AcceptUnknownMonitor;
+		}
+
+		/// <summary>
+		/// Hands a window over when it has moved to another monitor: untracks it here if it
+		/// clearly no longer belongs, and tracks it if it clearly now does. A window whose
+		/// monitor cannot be told stays wherever it is. Does nothing without a filter.
+		/// </summary>
+		private void ReconcileOwnership(IntPtr handle)
+		{
+			var test = WindowFilter;
+			if (test is null || !_active)
+				return;
+
+			try
+			{
+				var here = test(handle);
+				if (here is null)
+					return;
+
+				if (_windows.ContainsKey(handle))
+				{
+					if (here == false)
+					{
+						Log.Info("MONITOR", $"Window 0x{handle.ToInt64():X} left this monitor, untracking");
+						UnregisterWindow(handle);
+					}
+				}
+				else if (here == true && Win32.IsWindowVisible(handle))
+				{
+					RegisterWindow(handle);
+				}
+			}
+			catch (Exception ex)
+			{
+				Log.Info("MONITOR", $"Ownership check failed: {ex.Message}");
+			}
+		}
+
 		private const int WH_KEYBOARD_LL = 13;
 		private const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
 		private const int VK_TAB = 0x09, VK_MENU = 0x12, VK_LMENU = 0xA4, VK_RMENU = 0xA5, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
@@ -171,7 +227,7 @@ namespace StageManager.Native
 			// forced SW_SHOWNOACTIVATE doesn't echo EVENT_SYSTEM_MINIMIZEEND back into our pipeline.
 			Win32.EnumWindows((handle, param) =>
 			{
-				if (Win32Helper.IsAppWindow(handle) && !IsOwnWindow(handle))
+				if (Win32Helper.IsAppWindow(handle) && !IsOwnWindow(handle) && PassesFilter(handle))
 				{
 					UncloakStartupMinimized(handle);
 					RescueParkedWindow(handle);
@@ -554,6 +610,9 @@ namespace StageManager.Native
 
 			if (!_windows.ContainsKey(handle))
 			{
+				if (!PassesFilter(handle))
+					return;
+
 				var window = new WindowsWindow(handle);
 
 				if (window.ProcessId < 0 || window.ProcessId == _currentProcessId)
@@ -614,6 +673,11 @@ namespace StageManager.Native
 			if (!_active)
 				return;
 
+			// A window moved by keyboard or by the app itself raises no move events, but it is
+			// focused when the user next uses it.
+			if (type == WindowUpdateType.Foreground)
+				ReconcileOwnership(handle);
+
 			if (type == WindowUpdateType.Show && _windows.ContainsKey(handle))
 			{
 				var window = _windows[handle];
@@ -669,6 +733,10 @@ namespace StageManager.Native
 				HandleWindowMoveEnd();
 				WindowUpdated?.Invoke(window, WindowUpdateType.MoveEnd);
 			}
+
+			// After the drag has been fully processed: the window may have been dropped on
+			// another monitor.
+			ReconcileOwnership(handle);
 		}
 
 		private void WindowMove(IntPtr handle)

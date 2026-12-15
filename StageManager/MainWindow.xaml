@@ -232,6 +232,11 @@
                         IsChecked="{Binding Disable3DEffect, Mode=TwoWay}" />
                     <MenuItem
                         Style="{StaticResource TrayMenuItemStyle}"
+                        Header="Sidebar on each monitor (restart to apply)"
+                        IsCheckable="True"
+                        IsChecked="{Binding SidebarPerMonitor, Mode=TwoWay}" />
+                    <MenuItem
+                        Style="{StaticResource TrayMenuItemStyle}"
                         Header="Keep other monitors' windows when switching"
                         IsCheckable="True"
                         IsChecked="{Binding MonitorAwareSwitching, Mode=TwoWay}" />
