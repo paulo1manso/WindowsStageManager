@@ -426,6 +426,27 @@ namespace StageManager
 			return switched;
 		}
 
+		protected override void OnSourceInitialized(EventArgs e)
+		{
+			base.OnSourceInitialized(e);
+
+			// The sidebar is not something to switch to, so keep it out of Alt+Tab: a tool window
+			// is not listed by the switcher. It stays fully clickable and draggable.
+			try
+			{
+				var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+				if (hwnd != IntPtr.Zero)
+				{
+					var style = Win32.GetWindowExStyleLongPtr(hwnd);
+					Win32.SetWindowStyleExLongPtr(hwnd, (style | Win32.WS_EX.WS_EX_TOOLWINDOW) & ~Win32.WS_EX.WS_EX_APPWINDOW);
+				}
+			}
+			catch (Exception ex)
+			{
+				Log.Info("STARTUP", $"Could not hide sidebar from Alt+Tab: {ex.Message}");
+			}
+		}
+
 		protected override void OnInitialized(EventArgs e)
 		{
 			base.OnInitialized(e);
